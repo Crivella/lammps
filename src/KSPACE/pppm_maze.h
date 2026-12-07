@@ -30,6 +30,19 @@ class PPPM_MAZE : public PPPM {
   PPPM_MAZE(class LAMMPS *);
   ~PPPM_MAZE() override;
 
+  void init() override;
+  void allocate() override;
+  void setup() override;
+
+ private:
+  double ***prev_electric_field;    // previous electric field
+  double ***curr_electric_field;    // current electric field
+
+  double ***smooth_kernel;    // smooth kernel for charge distribution smoothing
+
+  void set_smooth_kernel();
+  void write_smooth_kernel_vtk();
+
   // void settings(int, char **) override;
   // void init() override;
   // void setup() override;
