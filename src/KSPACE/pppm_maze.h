@@ -34,11 +34,19 @@ class PPPM_MAZE : public PPPM {
   void allocate() override;
   void setup() override;
 
+  void make_rho() override;
+
  private:
+  class Grid3d *gc_lcg;
+  int nxlo_lcg_in, nylo_lcg_in, nzlo_lcg_in, nxhi_lcg_in, nyhi_lcg_in, nzhi_lcg_in;
+  int nxlo_lcg_out, nylo_lcg_out, nzlo_lcg_out, nxhi_lcg_out, nyhi_lcg_out, nzhi_lcg_out;
+  int ngc_buf1, ngc_buf2;
+  double *gc_lcg_buf1, *gc_lcg_buf2;
+
   double ***prev_electric_field;    // previous electric field
   double ***curr_electric_field;    // current electric field
 
-  double ***smooth_kernel;    // smooth kernel for charge distribution smoothing
+  FFT_SCALAR *smooth_kernel;    // smooth kernel for charge distribution smoothing
 
   void set_smooth_kernel();
   void write_smooth_kernel_vtk();
