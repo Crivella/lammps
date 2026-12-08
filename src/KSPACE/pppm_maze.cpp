@@ -48,7 +48,7 @@ using namespace LAMMPS_NS;
 
 static constexpr FFT_SCALAR ZEROF = 0.0;
 
-#define LCG_MAX_ITER 10000
+#define LCG_MAX_ITER 100000
 
 PPPM_MAZE::PPPM_MAZE(LAMMPS *lmp) : PPPM(lmp), 
   gc_lcg(nullptr), gc_lcg_buf1(nullptr), gc_lcg_buf2(nullptr),
@@ -56,33 +56,27 @@ PPPM_MAZE::PPPM_MAZE(LAMMPS *lmp) : PPPM(lmp),
   laplace_tmp(nullptr),
   // lcg_brick_in(nullptr),
   lcg_brick_tmp(nullptr),
-  prev_electric_field(nullptr), curr_electric_field(nullptr), y(nullptr),
+  prev_phi(nullptr), curr_phi(nullptr), y(nullptr),
   r(nullptr), p(nullptr), Ap(nullptr),
   smooth_kernel(nullptr)
 {
-  // override default settings for PPPM_MAZE
-
-  // Use IK differentiation
-  differentiation_flag = 0;
-
-  // Do not use triclinic support
-  triclinic_support = 0;
-
-  // gc_lcg = nullptr;
-  // lcg_brick_in = nullptr;
-  // lcg_brick_tmp = nullptr;
-  // prev_electric_field = nullptr;
-  // curr_electric_field = nullptr;
-  // gc_lcg_buf1 = nullptr;
-  // gc_lcg_buf2 = nullptr;
-
-  // override default settings for PPPM_MAZE
-
-  // Use IK differentiation
-  differentiation_flag = 0;
-
-  // Do not use triclinic support
-  triclinic_support = 0;
+  triclinic_support = 0;    // PPPM_MAZE does not support triclinic geometries
+  if (differentiation_flag != 0) {
+    error->all(FLERR, "PPPM_MAZE does not support IK differentiation");
+  }
+  // if (domain->triclinic) {
+  //   error->all(FLERR, "PPPM_MAZE does not support triclinic geometries");
+  // }
+  boxlo = domain->boxlo;
+  if (domain->dimension != 3) {
+    error->all(FLERR, "PPPM_MAZE only supports 3D simulations");
+  }
+  if (domain->xperiodic != 1 || domain->yperiodic != 1 || domain->zperiodic != 1) {
+    error->all(FLERR, "PPPM_MAZE only supports fully periodic simulations");
+  }
+  if (boxlo[0] != boxlo[1] || boxlo[0] != boxlo[2]) {
+    error->all(FLERR, "PPPM_MAZE only supports cubic simulation boxes");
+  }
 }
 
 void PPPM_MAZE::init()
@@ -97,16 +91,32 @@ void PPPM_MAZE::init()
   std::cout << "PPPM_MAZE: Memory usage = " << bytes / (1024.0 * 1024.0) << " MB" << std::endl;
 
   // initialize previous and current electric field to zero
-  // std::fill(prev_electric_field, prev_electric_field + 3 * ngrid, 0.0);
-  // std::fill(curr_electric_field, curr_electric_field + 3 * ngrid, 0.0);
+  // std::fill(prev_phi, prev_phi + 3 * ngrid, 0.0);
+  // std::fill(curr_phi, curr_phi + 3 * ngrid, 0.0);
 }
+
+void PPPM_MAZE::set_grid_global()
+{
+  PPPM::set_grid_global();
+
+  // int n_lcg = 20;
+  // nx_pppm = ny_pppm = nz_pppm = n_lcg;
+
+  // h_x = domain->xprd / nx_pppm;
+  // h_y = domain->yprd / ny_pppm;
+  // h_z = domain->zprd / nz_pppm;
+}
+
 
 void PPPM_MAZE::allocate()
 {
   // call base class allocate
   PPPM::allocate();
 
+  // n_lcg = 40;
+
   gc_lcg = new Grid3d(lmp, world, nx_pppm, ny_pppm, nz_pppm);
+  // gc_lcg = new Grid3d(lmp, world, n_lcg, n_lcg, n_lcg);
   // std::cout << "PPPM_MAZE: Allocating LCG grid with dimensions: "
   //           << nx_pppm << " x " << ny_pppm << " x " << nz_pppm << std::endl << std::flush;
   gc_lcg->set_stencil_grid(1, 1);  // 1 grid cell in each direction for ghost cells for LCG
@@ -140,12 +150,12 @@ void PPPM_MAZE::allocate()
 
   // allocate memory for previous and current electric field
   memory->create3d_offset(
-    prev_electric_field, nzlo_lcg_out, nzhi_lcg_out, nylo_lcg_out, nyhi_lcg_out, nxlo_lcg_out, nxhi_lcg_out,
-    "pppm_maze:prev_electric_field"
+    prev_phi, nzlo_lcg_out, nzhi_lcg_out, nylo_lcg_out, nyhi_lcg_out, nxlo_lcg_out, nxhi_lcg_out,
+    "pppm_maze:prev_phi"
   );
   memory->create3d_offset(
-    curr_electric_field, nzlo_lcg_out, nzhi_lcg_out, nylo_lcg_out, nyhi_lcg_out, nxlo_lcg_out, nxhi_lcg_out, 
-    "pppm_maze:curr_electric_field"
+    curr_phi, nzlo_lcg_out, nzhi_lcg_out, nylo_lcg_out, nyhi_lcg_out, nxlo_lcg_out, nxhi_lcg_out, 
+    "pppm_maze:curr_phi"
   );
   // memory->create3d_offset(
   //   lcg_brick_in, nzlo_lcg_out, nzhi_lcg_out, nylo_lcg_out, nyhi_lcg_out, nxlo_lcg_out, nxhi_lcg_out,
@@ -163,6 +173,18 @@ void PPPM_MAZE::allocate()
     y, nzlo_lcg_out, nzhi_lcg_out, nylo_lcg_out, nyhi_lcg_out, nxlo_lcg_out, nxhi_lcg_out,
     "pppm_maze:y"
   );
+
+  // Zero out Y as an initial guess for the LCG solver
+  // for (int k = nzlo_lcg_out; k <= nzhi_lcg_out; ++k) {
+  //   for (int j = nylo_lcg_out; j <= nyhi_lcg_out; ++j) {
+  //     for (int i = nxlo_lcg_out; i <= nxhi_lcg_out; ++i) {
+  //       y[k][j][i] = 0.0;
+  //     }
+  //   }
+  // }
+  lcg_set(y, 0.0); // Set all elements of y to zero
+  lcg_set(prev_phi, 0.0); // Set all elements of prev_phi to zero
+  lcg_set(curr_phi, 0.0); // Set all elements of curr_phi to zero
 
   memory->create3d_offset(r, nzlo_lcg_out, nzhi_lcg_out, nylo_lcg_out, nyhi_lcg_out, nxlo_lcg_out, nxhi_lcg_out, "pppm_maze:r");
   memory->create3d_offset(p, nzlo_lcg_out, nzhi_lcg_out, nylo_lcg_out, nyhi_lcg_out, nxlo_lcg_out, nxhi_lcg_out, "pppm_maze:p");
@@ -193,8 +215,8 @@ void PPPM_MAZE::deallocate()
   memory->destroy(gc_lcg_buf1);
   memory->destroy(gc_lcg_buf2);
 
-  memory->destroy3d_offset(prev_electric_field, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
-  memory->destroy3d_offset(curr_electric_field, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
+  memory->destroy3d_offset(prev_phi, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
+  memory->destroy3d_offset(curr_phi, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
   // memory->destroy3d_offset(lcg_brick_in, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
   memory->destroy3d_offset(lcg_brick_tmp, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
   memory->destroy3d_offset(laplace_tmp, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
@@ -290,6 +312,9 @@ void PPPM_MAZE::make_rho()
   // call base class make_rho
   PPPM::make_rho();
 
+  // For our formula i want q(r) not rho(r), to avoid having the 1/h^2 factor in the laplace operator
+  lcg_dscal(1.00 / delvolinv, density_brick); // Scale density by inverse of cell volume
+
   int n;
 
   // all procs communicate density values from their ghost cells
@@ -351,46 +376,15 @@ void PPPM_MAZE::make_rho()
   // additional operations for PPPM_MAZE if needed
   std::cout << "PPPM_MAZE: make_rho complete." << std::endl;
 }
-/* dst = A . src  where A is the Laplace operator */
-void PPPM_MAZE::laplace_filter(double ***src, double ***dst) {
-  int i, j, k;
 
-  double **km1, **kp1;
-  double *jm1, *jp1;
-
-  // Copy src to laplace_tmp as the array that allows for ghost cell communication
-  lcg_copy(src, laplace_tmp);
-  gc_lcg->forward_comm(Grid3d::KSPACE,this,FORWARD_LAPLACE,1,sizeof(double),
-                     gc_lcg_buf1,gc_lcg_buf2,MPI_DOUBLE);
-
-  // std::cout << "PPPM_MAZE: Applying Laplace filter to " << src << " and storing result in " << dst << std::endl
-  //   << "nxlo_lcg_in = " << nxlo_lcg_in << ", nxhi_lcg_in = " << nxhi_lcg_in << std::endl
-  //   << "nylo_lcg_in = " << nylo_lcg_in << ", nyhi_lcg_in = " << nyhi_lcg_in << std::endl
-  //   << "nzlo_lcg_in = " << nzlo_lcg_in << ", nzhi_lcg_in = " << nzhi_lcg_in << std::endl
-  //   << "------------------------------------------" << std::endl
-  //   << "nzlo_lcg_out = " << nzlo_lcg_out << ", nzhi_lcg_out = " << nzhi_lcg_out << std::endl
-  //   << "nylo_lcg_out = " << nylo_lcg_out << ", nyhi_lcg_out = " << nyhi_lcg_out << std::endl
-  //   << "nxlo_lcg_out = " << nxlo_lcg_out << ", nxhi_lcg_out = " << nxhi_lcg_out << std::endl
-  //   << "------------------------------------------" << std::endl;
-  for (k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
-    // std::cout << "Processing slice k = " << k << std::endl << std::flush;
-    km1 = laplace_tmp[k-1];
-    kp1 = laplace_tmp[k+1];
-    for (j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
-      // std::cout << "  Processing row j = " << j << std::endl << std::flush;
-      jm1 = laplace_tmp[k][j-1];
-      jp1 = laplace_tmp[k][j+1];
-      for (i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
-        // std::cout << "    Processing column i = " << i << std::endl << std::flush;
-        dst[k][j][i] = 
-          laplace_tmp[k][j][i-1] + laplace_tmp[k][j][i+1] \
-            + km1[j][i] + kp1[j][i] \
-            + jm1[i] + jp1[i] \
-            - 6.0 * laplace_tmp[k][j][i];
+void PPPM_MAZE::lcg_set(double ***x, double val) {
+  for (int k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
+    for (int j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
+      for (int i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
+        x[k][j][i] = val;
       }
     }
   }
-  // std::cout << "PPPM_MAZE: Laplace filter applied." << std::endl;
 }
 
 void PPPM_MAZE::lcg_copy(double*** src, double*** dst) {
@@ -404,71 +398,17 @@ void PPPM_MAZE::lcg_copy(double*** src, double*** dst) {
   }
 }
 
-void PPPM_MAZE::verlet_update()
+void PPPM_MAZE::lcg_check_nan(double ***x, const char *array_name)
 {
-  double app;
-  // double **ptr1, *ptr2;
-  for (int iz=nzlo_lcg_in; iz<=nzhi_lcg_in; ++iz) {
-    for (int iy=nylo_lcg_in; iy<=nyhi_lcg_in; ++iy) {
-      for (int ix=nxlo_lcg_in; ix<=nxhi_lcg_in; ++ix) {
-        app = curr_electric_field[iz][iy][ix];
-        curr_electric_field[iz][iy][ix] = 2.0 * app - prev_electric_field[iz][iy][ix];
-        prev_electric_field[iz][iy][ix] = app;
+  for (int k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
+    for (int j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
+      for (int i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
+        if (std::isnan(x[k][j][i])) {
+          error->all(FLERR, "PPPM_MAZE: Found NaN in array " + std::string(array_name) + " at index (" + std::to_string(i) + ", " + std::to_string(j) + ", " + std::to_string(k) + ")");
+        }
       }
     }
   }
-}
-
-int PPPM_MAZE::verlet_poisson()
-{
-  int i, j, k;
-  int iter_conv;
-  double h = 1.0 / delxinv; // Assuming uniform grid spacing in all directions
-  // Update previous and current electric fields using Verlet integration
-
-  if (delxinv != delyinv || delxinv != delzinv) {
-    error->all(FLERR, "PPPM_MAZE: Non-uniform grid spacing is not supported in verlet_poisson");
-  }
-
-  // std::cout << "PPPM_MAZE: Performing Verlet update on electric field..." << std::endl;
-  verlet_update();
-  
-  // std::cout << "PPPM_MAZE: Applying Laplace filter to current electric field..." << std::endl;
-  // Apply Laplace filter to current electric field
-  // lcg_copy(curr_electric_field, lcg_brick_in);
-  laplace_filter(curr_electric_field, lcg_brick_tmp);
-
-  // double ***tmp;
-  // memory->create(tmp, nzhi_lcg_in-nzlo_lcg_in+1, nyhi_lcg_in-nylo_lcg_in+1, nxhi_lcg_in-nxlo_lcg_in+1, "pppm_maze:tmp");
-
-  // std::cout << "PPPM_MAZE: Adding source term to Laplace filter result..." << std::endl;
-  // sigma_p = A . phi + 4 * pi * rho / eps
-  for (k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
-    for (j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
-      for (i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
-        lcg_brick_tmp[k][j][i] += 4.0 * M_PI * density_brick[k][j][i] * delxinv;
-      }
-    }
-  }
-
-  // std::cout << "PPPM_MAZE: Solving Poisson equation using conjugate gradient method..." << std::endl;
-  iter_conv = conj_grad(lcg_brick_tmp, y, y, 1e-6);
-
-  if (iter_conv < 0) {
-    error->all(FLERR, "PPPM_MAZE: Conjugate gradient did not converge");
-  }
-
-  // std::cout << "PPPM_MAZE: Conjugate gradient converged in " << iter_conv << " iterations." << std::endl;
-  // std::cout << "PPPM_MAZE: Updating current electric field with solution from conjugate gradient..." << std::endl;
-  for (k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
-    for (j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
-      for (i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
-        curr_electric_field[k][j][i] -= y[k][j][i];
-      }
-    }
-  }
-
-  return iter_conv; // Return number of iterations for convergence
 }
 
 /* z = alpha * x + y */
@@ -507,9 +447,10 @@ double PPPM_MAZE::lcg_ddot(double*** x, double*** y)
     }
   }
 
-  MPI_Allreduce(&sum, &sum, 1, MPI_DOUBLE, MPI_SUM, world);
+  double global_sum = 0.0;
+  MPI_Allreduce(&sum, &global_sum, 1, MPI_DOUBLE, MPI_SUM, world);
 
-  return sum;
+  return global_sum;
 }
 
 /** z = ||x||_inf */
@@ -526,61 +467,181 @@ double PPPM_MAZE::lcg_norm_inf(double*** x)
     }
   }
 
-  MPI_Allreduce(&max, &max, 1, MPI_DOUBLE, MPI_MAX, world);
+  double global_max = 0.0;
+  MPI_Allreduce(&max, &global_max, 1, MPI_DOUBLE, MPI_MAX, world);
+  // MPI_Allreduce(&max, &max, 1, MPI_DOUBLE, MPI_MAX, world);
 
-  return max;
+  return global_max;
 }
 
+void PPPM_MAZE::print222(double*** x, const char* name) {
+  std::cout << "Printing " << name << ":" << std::endl;
+  for (int k = -1; k <= 1; ++k) {
+    for (int j = -1; j <= 1; ++j) {
+      // int i = 0;
+      for (int i = -1; i <= 1; ++i) {
+        std::cout << "| " << name << "[" << k << "][" << j << "][" << i << "] = " << x[k][j][i] << std::endl;
+      }
+    }
+  }
+}
+
+/* dst = A . src  where A is the Laplace operator */
+void PPPM_MAZE::laplace_filter(double ***src, double ***dst) {
+  int i, j, k;
+
+  double **km1, **kp1;
+  double *jm1, *jp1;
+
+  // Copy src to laplace_tmp as the array that allows for ghost cell communication
+  if ( src != laplace_tmp ) {
+    lcg_copy(src, laplace_tmp);
+  }
+  gc_lcg->forward_comm(Grid3d::KSPACE,this,FORWARD_LAPLACE,1,sizeof(double),
+                     gc_lcg_buf1,gc_lcg_buf2,MPI_DOUBLE);
+
+  // // Test 20 real laplace filter to see that it is doing what i want it to
+  // for (k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
+  //   for (j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
+  //     for (i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
+  //       laplace_tmp[k][j][i] = 0.0;
+  //     }
+  //   }
+  // }
+  // laplace_tmp[0][0][0] = 100.0;
+  // gc_lcg->forward_comm(Grid3d::KSPACE,this,FORWARD_LAPLACE,1,sizeof(double),
+  //                   gc_lcg_buf1,gc_lcg_buf2,MPI_DOUBLE);
+
+  // print222(laplace_tmp, "laplace_tmp before iterations");
+  // for (int iter=0; iter<20; ++iter) {
+  //   for (k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
+  //     km1 = laplace_tmp[k-1];
+  //     kp1 = laplace_tmp[k+1];
+  //     for (j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
+  //       jm1 = laplace_tmp[k][j-1];
+  //       jp1 = laplace_tmp[k][j+1];
+  //       for (i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
+  //         dst[k][j][i] = 
+  //           laplace_tmp[k][j][i-1] + laplace_tmp[k][j][i+1] \
+  //             + km1[j][i] + kp1[j][i] \
+  //             + jm1[i] + jp1[i] \
+  //             - 6.0 * laplace_tmp[k][j][i];
+  //       }
+  //     }
+  //   }
+  //   lcg_copy(dst, laplace_tmp);
+  //   gc_lcg->forward_comm(Grid3d::KSPACE,this,FORWARD_LAPLACE,1,sizeof(double),
+  //                     gc_lcg_buf1,gc_lcg_buf2,MPI_DOUBLE);
+  //   print222(laplace_tmp, ("laplace_tmp after iteration " + std::to_string(iter+1)).c_str());
+  // }
+  // error->all(FLERR, "PPPM_MAZE: Laplace filter test complete. Exiting.");
+
+  // std::cout << "PPPM_MAZE: Applying Laplace filter to " << src << " and storing result in " << dst << std::endl
+  //   << "nxlo_lcg_in = " << nxlo_lcg_in << ", nxhi_lcg_in = " << nxhi_lcg_in << std::endl
+  //   << "nylo_lcg_in = " << nylo_lcg_in << ", nyhi_lcg_in = " << nyhi_lcg_in << std::endl
+  //   << "nzlo_lcg_in = " << nzlo_lcg_in << ", nzhi_lcg_in = " << nzhi_lcg_in << std::endl
+  //   << "------------------------------------------" << std::endl
+  //   << "nzlo_lcg_out = " << nzlo_lcg_out << ", nzhi_lcg_out = " << nzhi_lcg_out << std::endl
+  //   << "nylo_lcg_out = " << nylo_lcg_out << ", nyhi_lcg_out = " << nyhi_lcg_out << std::endl
+  //   << "nxlo_lcg_out = " << nxlo_lcg_out << ", nxhi_lcg_out = " << nxhi_lcg_out << std::endl
+  //   << "------------------------------------------" << std::endl;
+  for (k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
+    // std::cout << "Processing slice k = " << k << std::endl << std::flush;
+    km1 = laplace_tmp[k-1];
+    kp1 = laplace_tmp[k+1];
+    for (j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
+      // std::cout << "  Processing row j = " << j << std::endl << std::flush;
+      jm1 = laplace_tmp[k][j-1];
+      jp1 = laplace_tmp[k][j+1];
+      for (i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
+        // std::cout << "    Processing column i = " << i << std::endl << std::flush;
+        dst[k][j][i] = 
+          laplace_tmp[k][j][i-1] + laplace_tmp[k][j][i+1] \
+            + km1[j][i] + kp1[j][i] \
+            + jm1[i] + jp1[i] \
+            - 6.0 * laplace_tmp[k][j][i];
+      }
+    }
+  }
+  // std::cout << "PPPM_MAZE: Laplace filter applied." << std::endl;
+}
+
+void PPPM_MAZE::verlet_update()
+{
+  double app;
+  // double **ptr1, *ptr2;
+  for (int iz=nzlo_lcg_in; iz<=nzhi_lcg_in; ++iz) {
+    for (int iy=nylo_lcg_in; iy<=nyhi_lcg_in; ++iy) {
+      for (int ix=nxlo_lcg_in; ix<=nxhi_lcg_in; ++ix) {
+        app = curr_phi[iz][iy][ix];
+        curr_phi[iz][iy][ix] = 2.0 * app - prev_phi[iz][iy][ix];
+        prev_phi[iz][iy][ix] = app;
+      }
+    }
+  }
+}
 
 int PPPM_MAZE::conj_grad(double ***b, double ***x0, double ***x, double tol) {
   // Implement the conjugate gradient method to solve Ax = b
   // where A is the Laplace operator, x0 is the initial guess, and tol is the tolerance for convergence
 
-  long int size = nx_pppm * ny_pppm * nz_pppm; // Total number of grid points
-
-  // std::cout << "CHECK 0 " << std::endl << std::flush;
-  int sqrt_size = static_cast<int>(std::sqrt(size));
-  // std::cout << "CHECK 0 1 " << sqrt_size << std::endl << std::flush;
-  int max_iter = std::max(static_cast<int>(std::sqrt(size)), LCG_MAX_ITER);
+  long int n = nx_pppm;
+  long int n2 = n * n;
+  // long int size = nx_pppm * ny_pppm * nz_pppm; // Total number of grid points
+  long int max_iter = std::min(n2, static_cast<long int>(LCG_MAX_ITER));
   int iter = 0, res = -1;
   double alpha, beta, r_dot_v, rn_dot_rn, rn_dot_vn;
 
   // Allow for inplace computation by having b == x
-  // std::cout << "CHECK 0 2 " << std::endl << std::flush;
   laplace_filter(x0, r);  // r = A . x
-  // std::cout << "CHECK 1 " << std::endl << std::flush;
   // r = A . x - b
   lcg_daxpy(-1.0, b, r, r);  // r = A . x - b
+
+  std::cout << "PPPM_MAZE: LCG y, x, x0 " << y << ", " << x << ", " << x0 << std::endl << std::flush; 
+  std::cout << "PPPM_MAZE: LCG r2_norm before = " << lcg_ddot(r, r) << std::endl << std::flush;
   
-  // std::cout << "CHECK 2 " << std::endl << std::flush;
   if (x != x0) {
+    std::cout << "PPPM_MAZE: Copying initial guess x0 to x" << std::endl << std::flush;
     lcg_copy(x0, x);
   }
+
+  // lcg_check_nan(r, "r after initial residual computation");
   
-  // std::cout << "CHECK 3 " << std::endl << std::flush;
   // p = -v = -(P^-1 . r) = - ( -r / 6.0 ) = r / 6.0
-  lcg_dscal(1.0 / 6.0, r);  // r = r / 6.0
+  lcg_copy(r, p);  // p = r
+  lcg_dscal(1.0 / 6.0, p);  // p = r / 6.0
   
-  // std::cout << "CHECK 4 " << std::endl << std::flush;
   // Since v = P^-1 . r = -r / 6.0 we do not need to ever compute v
   // We can also remove 2 dot products per iteration by computing
   //   r_dot_v and rn_dot_vn directly from the previous values
   r_dot_v = - lcg_ddot(r, p);  // <r, v>
+
+  std::cout << "PPPM_MAZE: LCG r_dot_v = " << r_dot_v << std::endl << std::flush;
+
+  double min_r2 = 1e20;
   
   while (iter < max_iter) {
     // std::cout << "CHECK 5 1 " << std::endl << std::flush;
     laplace_filter(p, Ap);  // Ap = A . p
     
     // std::cout << "CHECK 5 2 " << std::endl << std::flush;
-    alpha = r_dot_v / lcg_ddot(p, Ap);  // alpha = <r, v> / <p, Ap>
+    double p_dot_Ap = lcg_ddot(p, Ap);  // <p | A | p>
+    alpha = r_dot_v / p_dot_Ap;  // alpha = <r, v> / <p | A | p>
+    // alpha = r_dot_v / lcg_ddot(p, Ap);  // alpha = <r, v> / <p | A | p>
     
-    // std::cout << "CHECK 5 3 " << std::endl << std::flush;
     lcg_daxpy(alpha, p, x, x);  // x_new = x + alpha * p
-    // std::cout << "CHECK 5 4 " << std::endl << std::flush;
-    lcg_daxpy(-alpha, Ap, r, r);  // r_new = r - alpha * Ap
+    lcg_daxpy(alpha, Ap, r, r);  // r_new = r + alpha * Ap
     
-    // std::cout << "CHECK 5 5 " << std::endl << std::flush;
     rn_dot_rn = lcg_ddot(r, r);
+    if (rn_dot_rn < min_r2) {
+      min_r2 = rn_dot_rn;
+    }
+    // std::cout << "PPPM_MAZE: LCG r2_norm[" << iter << "] = " << rn_dot_rn 
+    //   << ", p_dot_Ap = " << p_dot_Ap
+    //   << ", alpha = " << alpha
+    //   << ", r_dot_v = " << r_dot_v
+    //   << ", beta = " << beta
+    //   << std::endl << std::flush;
     if (lcg_norm_inf(r) <= tol) {
       res = iter;
       break;
@@ -593,14 +654,90 @@ int PPPM_MAZE::conj_grad(double ***b, double ***x0, double ***x, double tol) {
     lcg_dscal(beta, p);  // p_new = beta * p
     lcg_daxpy(1.0 / 6.0, r, p, p);  // p = p - v = p + r / 6.0
 
+    // lcg_check_nan(x, ("x after iteration " + std::to_string(iter)).c_str());
+
     iter++;
+  }
+
+  if (res == -1) {
+    std::cout << "PPPM_MAZE: Conjugate gradient did not converge within " << max_iter << " iterations." << std::endl;
+    std::cout << "PPPM_MAZE: Minimum residual norm achieved: " << min_r2 << std::endl;
+  } else {
+    std::cout << "PPPM_MAZE: Conjugate gradient converged in " << res << " iterations." << std::endl;
   }
 
   return res;  // Return the number of iterations taken to converge
 }
 
+int PPPM_MAZE::verlet_poisson()
+{
+  int i, j, k;
+  int iter_conv;
+  double h = 1.0 / delxinv; // Assuming uniform grid spacing in all directions
+  // Update previous and current electric fields using Verlet integration
+
+  if (delxinv != delyinv || delxinv != delzinv) {
+    error->all(FLERR, "PPPM_MAZE: Non-uniform grid spacing is not supported in verlet_poisson");
+  }
+
+  // std::cout << "PPPM_MAZE: Performing Verlet update on electric field..." << std::endl;
+  verlet_update();
+  
+  // std::cout << "PPPM_MAZE: Applying Laplace filter to current electric field..." << std::endl;
+  // Apply Laplace filter to current electric field
+  // lcg_copy(curr_phi, lcg_brick_in);
+  laplace_filter(curr_phi, lcg_brick_tmp);
+  std::cout << "PPPM_MAZE: Laplace filter applied to current electric field." << std::endl;
+  std::cout << "PPPM_MAZE: 4 * M_PI * delxinv = " << 4 * M_PI * delxinv << std::endl;
+  std::cout << "PPPM_MAZE: delxinv = " << delxinv << std::endl;
+  lcg_daxpy(4 * M_PI * delxinv, density_brick, lcg_brick_tmp, lcg_brick_tmp);
+
+  lcg_check_nan(lcg_brick_tmp, "lcg_brick_tmp");
+
+  // check that no 
+
+  // double ***tmp;
+  // memory->create(tmp, nzhi_lcg_in-nzlo_lcg_in+1, nyhi_lcg_in-nylo_lcg_in+1, nxhi_lcg_in-nxlo_lcg_in+1, "pppm_maze:tmp");
+
+  // std::cout << "PPPM_MAZE: Adding source term to Laplace filter result..." << std::endl;
+  // sigma_p = A . phi + 4 * pi * rho / eps
+  // for (k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
+  //   for (j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
+  //     for (i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
+  //       lcg_brick_tmp[k][j][i] += 4.0 * M_PI * density_brick[k][j][i] * delxinv;
+  //     }
+  //   }
+  // }
+
+  // std::cout << "PPPM_MAZE: Solving Poisson equation using conjugate gradient method..." << std::endl;
+  // lcg_check_nan(lcg_brick_tmp, "lcg_brick_tmp before");
+  lcg_check_nan(y, "y before");
+  iter_conv = conj_grad(lcg_brick_tmp, y, y, 1e-1);
+  // std::cout << "PPPM_MAZE: Conjugate gradient converged in " << iter_conv << " iterations." << std::endl;
+  lcg_check_nan(y, "y after");
+
+  if (iter_conv < 0) {
+    error->all(FLERR, "PPPM_MAZE: Conjugate gradient did not converge");
+  }
+
+  // std::cout << "PPPM_MAZE: Conjugate gradient converged in " << iter_conv << " iterations." << std::endl;
+  // std::cout << "PPPM_MAZE: Updating current electric field with solution from conjugate gradient..." << std::endl;
+  for (k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
+    for (j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
+      for (i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
+        curr_phi[k][j][i] -= y[k][j][i];
+      }
+    }
+  }
+  lcg_check_nan(curr_phi, "curr_phi");
+
+  return iter_conv; // Return number of iterations for convergence
+}
+
 void PPPM_MAZE::compute(int eflag, int vflag)
 {
+  int iter_conv = 0;
+
   if (atom->natoms != natoms_original) {
     qsum_qsq();
     natoms_original = atom->natoms;
@@ -623,11 +760,130 @@ void PPPM_MAZE::compute(int eflag, int vflag)
   make_rho();
 
   // Compute the electric field using the Verlet method
-  int iter_conv = verlet_poisson();
+  iter_conv = verlet_poisson();
 
-  // TODO: Add force computation and energy calculation
-
+  // calculate the force on my particles
+  // phi_to_field();
+  fieldforce();
+  
   std::cout << "PPPM_MAZE: Convergence achieved in " << iter_conv << " iterations." << std::endl;
+}
+
+/* Compute the field from the electric potential using finite differences */
+// void PPPM_MAZE::phi_to_field()
+// {
+//   int i, j, k;
+//   double ***phi = curr_phi;
+//   double ***vdx = vdx_brick;
+//   double ***vdy = vdy_brick;
+//   double ***vdz = vdz_brick;
+
+//   double hx2 = delxinv * 0.5;
+//   double hy2 = delyinv * 0.5;
+//   double hz2 = delzinv * 0.5;
+
+//   gc_lcg->forward_comm(Grid3d::KSPACE,this,FORWARD_FIELD,1,sizeof(double),
+//                      gc_lcg_buf1,gc_lcg_buf2,MPI_DOUBLE);
+
+//   for (k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
+//     for (j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
+//       for (i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
+//         vdx[k][j][i] = (phi[k][j][i+1] - phi[k][j][i-1]) * hx2;
+//         vdy[k][j][i] = (phi[k][j+1][i] - phi[k][j-1][i]) * hy2;
+//         vdz[k][j][i] = (phi[k+1][j][i] - phi[k-1][j][i]) * hz2;
+//       }
+//     }
+//   }
+// }
+
+void PPPM_MAZE::fieldforce()
+{
+  int i, l, m, n, nx, ny, nz, mx, my, mz;
+  FFT_SCALAR dx, dy, dz;
+  FFT_SCALAR x0, y0, z0;
+  FFT_SCALAR ekx, eky, ekz;
+  double *q = atom->q;
+  double **x = atom->x;
+  double **f = atom->f;
+
+  int nlocal = atom->nlocal;
+
+  double ***phi = curr_phi;
+  double vdx, vdy, vdz;
+
+  // std::cout << "CHECK 1" << std::endl << std::flush;
+  
+  gc_lcg->forward_comm(Grid3d::KSPACE,this,FORWARD_FIELD,1,sizeof(double),
+  gc_lcg_buf1,gc_lcg_buf2,MPI_DOUBLE);
+  
+  // std::cout << "CHECK 2" << std::endl << std::flush;
+  // TODO: Add force computation and energy calculation
+  for (i = 0; i < nlocal; i++) {
+    // std::cout << "CHECK 3 1" << std::endl << std::flush;
+    nx = part2grid[i][0];
+    ny = part2grid[i][1];
+    nz = part2grid[i][2];
+    dx = nx+shiftone - (x[i][0]-boxlo[0])*delxinv;
+    dy = ny+shiftone - (x[i][1]-boxlo[1])*delyinv;
+    dz = nz+shiftone - (x[i][2]-boxlo[2])*delzinv;
+    
+    // std::cout << "CHECK 3 2" << std::endl << std::flush;
+    compute_rho1d(dx,dy,dz);
+    // std::cout << "CHECK 3 3" << std::endl << std::flush;
+    
+    ekx = eky = ekz = 0.0;
+    // for (n = nzlo_lcg_in; n <= nzhi_lcg_in; n++) {
+    //   mz = n + nz;
+    //   z0 = rho1d[2][n];
+    //   for (m = nylo_lcg_in; m <= nyhi_lcg_in; m++) {
+    //     my = m + ny;
+    //     y0 = rho1d[1][m];
+    //     for (l = nxlo_lcg_in; l <= nxhi_lcg_in; l++) {
+    // std::cout << "CHECK 3 4 force[" << i << "] before loop " << f[i][0] << " " << f[i][1] << " " << f[i][2] << std::endl << std::flush;
+    for (n = nlower; n <= nupper; n++) {
+      mz = n + nz;
+      if (mz < nzlo_lcg_in || mz > nzhi_lcg_in) continue;
+      z0 = rho1d[2][n];
+      for (m = nlower; m <= nupper; m++) {
+        my = m + ny;
+        if (my < nylo_lcg_in || my > nyhi_lcg_in) continue;
+        y0 = rho1d[1][m];
+        for (l = nlower; l <= nupper; l++) {
+          mx = l + nx;
+          if (mx < nxlo_lcg_in || mx > nxhi_lcg_in) continue;
+          x0 = rho1d[0][l];
+          
+          // std::cout << "CHECK 3 5 " << mx << " " << my << " " << mz << std::endl << std::flush;
+          // std::cout << "          " << x0 << " " << y0 << " " << z0 << std::endl << std::flush;
+          
+          
+          // std::cout << "CHECK 3 7" << std::endl << std::flush;
+          // std::cout << "CHECK 3 6 " << mx << " " << my << " " << mz << std::endl << std::flush;
+          // std::cout << "  phi_x+1  phi_x-1 " << phi[mz][my][mx+1] << "  " << phi[mz][my][mx-1] << std::endl << std::flush;
+          vdx = (phi[mz][my][mx+1] - phi[mz][my][mx-1]) * 0.5 * delxinv;
+          // std::cout << "CHECK 3 8" << std::endl << std::flush;
+          vdy = (phi[mz][my+1][mx] - phi[mz][my-1][mx]) * 0.5 * delyinv;
+          // std::cout << "CHECK 3 9" << std::endl << std::flush;
+          vdz = (phi[mz+1][my][mx] - phi[mz-1][my][mx]) * 0.5 * delzinv;
+
+          // std::cout << "CHECK 3 10 vdx: " << vdx << " vdy: " << vdy << " vdz: " << vdz << std::endl << std::flush;
+          
+          ekx -=  x0 * vdx;
+          eky -=  y0 * vdy;
+          ekz -=  z0 * vdz;
+        }
+      }
+    }
+    
+    // std::cout << "CHECK 3 15" << std::endl << std::flush;
+    const double qfactor = qqrd2e * scale * q[i];
+    
+    // std::cout << "CHECK 3 20" << std::endl << std::flush;
+    f[i][0] += qfactor * ekx;
+    f[i][1] += qfactor * eky;
+    f[i][2] += qfactor * ekz;
+    // std::cout << "CHECK 3 4 force[" << i << "] after loop " << f[i][0] << " " << f[i][1] << " " << f[i][2] << std::endl << std::flush;
+  }
 }
 
 void PPPM_MAZE::pack_forward_grid(int which, void *vbuf, int nlist, int *list)
@@ -640,7 +896,7 @@ void PPPM_MAZE::pack_forward_grid(int which, void *vbuf, int nlist, int *list)
   if (which == FORWARD_LAPLACE) {
     src = &laplace_tmp[nzlo_lcg_out][nylo_lcg_out][nxlo_lcg_out];
   } else if (which == FORWARD_FIELD) {
-    src = &curr_electric_field[nzlo_lcg_out][nylo_lcg_out][nxlo_lcg_out];
+    src = &curr_phi[nzlo_lcg_out][nylo_lcg_out][nxlo_lcg_out];
   } else {
     error->all(FLERR, "PPPM_MAZE: Unknown pack_forward_grid type");
   }
@@ -663,7 +919,7 @@ void PPPM_MAZE::unpack_forward_grid(int which, void *vbuf, int nlist, int *list)
   if (which == FORWARD_LAPLACE) {
     dest = &laplace_tmp[nzlo_lcg_out][nylo_lcg_out][nxlo_lcg_out];
   } else if (which == FORWARD_FIELD) {
-    dest = &curr_electric_field[nzlo_lcg_out][nylo_lcg_out][nxlo_lcg_out];
+    dest = &curr_phi[nzlo_lcg_out][nylo_lcg_out][nxlo_lcg_out];
   } else {
     error->all(FLERR, "PPPM_MAZE: Unknown unpack_forward_grid type");
   }

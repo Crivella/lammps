@@ -35,16 +35,8 @@ class PPPM_MAZE : public PPPM {
     // ~PPPM_MAZE() override;
 
     void init() override;
-    void allocate() override;
-    void deallocate() override;
     void setup() override;
     void compute(int, int) override;
-
-    void lcg_copy(double*** src, double*** dst);
-    void lcg_daxpy(double alpha, double*** x, double*** y, double*** z);
-    void lcg_dscal(double alpha, double*** x);
-    double lcg_ddot(double*** x, double*** y);
-    double lcg_norm_inf(double*** x); public:
 
     // grid communication
     void pack_forward_grid(int, void *, int, int *) override;
@@ -53,6 +45,7 @@ class PPPM_MAZE : public PPPM {
     // void unpack_reverse_grid(int, void *, int, int *) override;
 
   private:
+    int n_lcg;    // number of local charge density grid points
     class Grid3d *gc_lcg;
     int nxlo_lcg_in, nylo_lcg_in, nzlo_lcg_in, nxhi_lcg_in, nyhi_lcg_in, nzhi_lcg_in;
     int nxlo_lcg_out, nylo_lcg_out, nzlo_lcg_out, nxhi_lcg_out, nyhi_lcg_out, nzhi_lcg_out;
@@ -65,17 +58,33 @@ class PPPM_MAZE : public PPPM {
     double ***laplace_tmp;         // Tmp storage for laplace filter
     // double ***laplace_filtered;    // Laplace filtered charge density on the grid
 
-    double ***prev_electric_field;    // previous electric field
-    double ***curr_electric_field;    // current electric field
+    double ***prev_phi;    // previous electric field
+    double ***curr_phi;    // current electric field
+    // double ***efield;    // current electric field
     double ***y;                      // MaZe constraints
 
     FFT_SCALAR *smooth_kernel;    // smooth kernel for charge distribution smoothing
 
-    void make_rho() override;
+    void allocate() override;
+    void deallocate() override;
+    void set_grid_global() override;
+
+    void lcg_set(double*** x, double val);
+    void lcg_copy(double*** src, double*** dst);
+    void lcg_daxpy(double alpha, double*** x, double*** y, double*** z);
+    void lcg_dscal(double alpha, double*** x);
+    double lcg_ddot(double*** x, double*** y);
+    double lcg_norm_inf(double*** x); public:
+    void lcg_check_nan(double*** x, const char* name);
+    void print222(double*** x, const char* name);
 
     void laplace_filter(double ***src, double ***dst);
     void verlet_update();
     int verlet_poisson();
+    
+    void make_rho() override;
+    // void phi_to_field();
+    void fieldforce() override;
 
     double*** r;    // residual
     double*** p;    // search direction
