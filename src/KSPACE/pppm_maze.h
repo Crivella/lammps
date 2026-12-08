@@ -26,42 +26,75 @@ KSpaceStyle(pppm_maze,PPPM_MAZE);
 namespace LAMMPS_NS {
 
 class PPPM_MAZE : public PPPM {
- public:
-  PPPM_MAZE(class LAMMPS *);
-  ~PPPM_MAZE() override;
+  public:
+    enum {
+      FORWARD_FIELD,
+      FORWARD_LAPLACE,
+    };
+    PPPM_MAZE(class LAMMPS *);
+    // ~PPPM_MAZE() override;
 
-  void init() override;
-  void allocate() override;
-  void setup() override;
+    void init() override;
+    void allocate() override;
+    void deallocate() override;
+    void setup() override;
+    void compute(int, int) override;
 
-  void make_rho() override;
+    void lcg_copy(double*** src, double*** dst);
+    void lcg_daxpy(double alpha, double*** x, double*** y, double*** z);
+    void lcg_dscal(double alpha, double*** x);
+    double lcg_ddot(double*** x, double*** y);
+    double lcg_norm_inf(double*** x); public:
 
- private:
-  class Grid3d *gc_lcg;
-  int nxlo_lcg_in, nylo_lcg_in, nzlo_lcg_in, nxhi_lcg_in, nyhi_lcg_in, nzhi_lcg_in;
-  int nxlo_lcg_out, nylo_lcg_out, nzlo_lcg_out, nxhi_lcg_out, nyhi_lcg_out, nzhi_lcg_out;
-  int ngc_buf1, ngc_buf2;
-  double *gc_lcg_buf1, *gc_lcg_buf2;
+    // grid communication
+    void pack_forward_grid(int, void *, int, int *) override;
+    void unpack_forward_grid(int, void *, int, int *) override;
+    // void pack_reverse_grid(int, void *, int, int *) override;
+    // void unpack_reverse_grid(int, void *, int, int *) override;
 
-  double ***prev_electric_field;    // previous electric field
-  double ***curr_electric_field;    // current electric field
+  private:
+    class Grid3d *gc_lcg;
+    int nxlo_lcg_in, nylo_lcg_in, nzlo_lcg_in, nxhi_lcg_in, nyhi_lcg_in, nzhi_lcg_in;
+    int nxlo_lcg_out, nylo_lcg_out, nzlo_lcg_out, nxhi_lcg_out, nyhi_lcg_out, nzhi_lcg_out;
+    int ngc_lcg_buf1, ngc_lcg_buf2;
+    double *gc_lcg_buf1, *gc_lcg_buf2;
 
-  FFT_SCALAR *smooth_kernel;    // smooth kernel for charge distribution smoothing
+    // int lcg_cnt_flag;        // flag to indicate if the local charge density has been computed
+    // double ***lcg_brick_in;    // local charge density on the grid
+    double ***lcg_brick_tmp;    // local charge density on the grid
+    double ***laplace_tmp;         // Tmp storage for laplace filter
+    // double ***laplace_filtered;    // Laplace filtered charge density on the grid
 
-  void set_smooth_kernel();
-  void write_smooth_kernel_vtk();
+    double ***prev_electric_field;    // previous electric field
+    double ***curr_electric_field;    // current electric field
+    double ***y;                      // MaZe constraints
 
-  // void settings(int, char **) override;
-  // void init() override;
-  // void setup() override;
-  // void reset_grid() override;
-  // void compute(int, int) override;
-  // int timing_1d(int, double &) override;
-  // int timing_3d(int, double &) override;
-  // double memory_usage() override;
+    FFT_SCALAR *smooth_kernel;    // smooth kernel for charge distribution smoothing
 
-  // void compute_group_group(int, int, int) override;
+    void make_rho() override;
 
+    void laplace_filter(double ***src, double ***dst);
+    void verlet_update();
+    int verlet_poisson();
+
+    double*** r;    // residual
+    double*** p;    // search direction
+    double*** Ap;   // A*p
+    int conj_grad(double ***b, double ***x0, double ***x, double tol);
+
+    void set_smooth_kernel();
+    void write_smooth_kernel_vtk();
+
+    // void settings(int, char **) override;
+    // void init() override;
+    // void setup() override;
+    // void reset_grid() override;
+    // void compute(int, int) override;
+    // int timing_1d(int, double &) override;
+    // int timing_3d(int, double &) override;
+    // double memory_usage() override;
+
+    // void compute_group_group(int, int, int) override;
 };
 
 }    // namespace LAMMPS_NS
