@@ -324,7 +324,7 @@ void PPPM::init()
 
       gc = new Grid3d(lmp,world,nx_pppm,ny_pppm,nz_pppm);
       gc->set_distance(0.5*neighbor->skin + qdist);
-      gc->set_stencil_atom(-nlower,nupper);
+      gc->set_stencil_atom(-nlower+1,nupper+1);
       gc->set_shift_atom(shiftatom_lo,shiftatom_hi);
       gc->set_zfactor(slab_volfactor);
 
@@ -831,7 +831,7 @@ void PPPM::allocate()
 
   gc = new Grid3d(lmp,world,nx_pppm,ny_pppm,nz_pppm);
   gc->set_distance(0.5*neighbor->skin + qdist);
-  gc->set_stencil_atom(-nlower,nupper);
+  gc->set_stencil_atom(-nlower+1,nupper+1);
   gc->set_shift_atom(shiftatom_lo,shiftatom_hi);
   gc->set_zfactor(slab_volfactor);
 

@@ -35,6 +35,7 @@ class PPPM_MAZE : public PPPM {
     // ~PPPM_MAZE() override;
 
     void init() override;
+    void settings(int, char **) override;
     void setup() override;
     void compute(int, int) override;
 
@@ -52,6 +53,13 @@ class PPPM_MAZE : public PPPM {
     int ngc_lcg_buf1, ngc_lcg_buf2;
     double *gc_lcg_buf1, *gc_lcg_buf2;
 
+    
+    int do_pppm_compute;    // flag to indicate if the standard PPPM compute should be used
+    int do_renormalize;    // flag to indicate if renormalization is applied
+    int do_smooth;    // flag to indicate if smoothing is applied
+    double lcg_tol;    // tolerance for local charge density convergence
+    double smooth_sigma;    // smoothing parameter for charge distribution smoothing
+
     // int lcg_cnt_flag;        // flag to indicate if the local charge density has been computed
     // double ***lcg_brick_in;    // local charge density on the grid
     double ***lcg_brick_tmp;    // local charge density on the grid
@@ -63,7 +71,6 @@ class PPPM_MAZE : public PPPM {
     // double ***efield;    // current electric field
     double ***y;                      // MaZe constraints
 
-    FFT_SCALAR *smooth_kernel;    // smooth kernel for charge distribution smoothing
 
     void allocate() override;
     void deallocate() override;
@@ -83,6 +90,14 @@ class PPPM_MAZE : public PPPM {
     int verlet_poisson();
     
     void make_rho() override;
+    FFT_SCALAR *smooth_kernel;      // smooth kernel for charge distribution smoothing
+    // double ***smooth_kernel_brick;    // smooth kernel for charge distribution smoothing
+    void set_smooth_kernel_gauss();
+    void set_smooth_kernel_wedland();
+    void write_smooth_kernel_vtk();
+    void smooth_rho_gauss();
+    void smooth_rho_wedland();
+    void smooth_rho();
     // void phi_to_field();
     void fieldforce() override;
 
@@ -91,19 +106,6 @@ class PPPM_MAZE : public PPPM {
     double*** Ap;   // A*p
     int conj_grad(double ***b, double ***x0, double ***x, double tol);
 
-    void set_smooth_kernel();
-    void write_smooth_kernel_vtk();
-
-    // void settings(int, char **) override;
-    // void init() override;
-    // void setup() override;
-    // void reset_grid() override;
-    // void compute(int, int) override;
-    // int timing_1d(int, double &) override;
-    // int timing_3d(int, double &) override;
-    // double memory_usage() override;
-
-    // void compute_group_group(int, int, int) override;
 };
 
 }    // namespace LAMMPS_NS
