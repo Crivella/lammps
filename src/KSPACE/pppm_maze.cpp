@@ -289,6 +289,8 @@ void PPPM_MAZE::setup()
   // call base class setup
   PPPM::setup();
 
+  set_smooth_kernel_gauss(); // Set the smooth kernel for charge distribution smoothing
+  write_smooth_kernel_vtk(); // Write the smooth kernel to a VTK file for visualization
 
   // additional setup for PPPM_MAZE if needed
   std::cout << "PPPM_MAZE: Setup complete." << std::endl;
@@ -385,12 +387,10 @@ void PPPM_MAZE::set_smooth_kernel_gauss()
   //   smooth_kernel[2*i] = scaleinv;   // Test with uniform kernel
   //   smooth_kernel[2*i + 1] = ZEROF;  // Test with uniform kernel
   // }
-  write_smooth_kernel_vtk();
 }
 
 void PPPM_MAZE::smooth_rho_gauss()
 {
-  set_smooth_kernel_gauss();
   int n;
   brick2fft();
 
@@ -422,12 +422,40 @@ void PPPM_MAZE::smooth_rho_gauss()
   // Bring smoothed density back to real space
   fft2->compute(work2,work2,FFT3d::BACKWARD);
 
+  // int flag = 0;
+  // for (int i = 0; i < nfft; ++i) {
+  //   if (std::abs(work2[2*i] - density_fft[i]) > 1e-9) {
+  //     std::cout << "PPPM_MAZE: Smooth kernel application failed at index " << i << ": work2 = "
+  //       << work2[2*i] << ", density_fft = " << density_fft[i] << std::endl;
+  //     error->all(FLERR, "PPPM_MAZE: Smooth kernel application failed, work2 differs from work1");
+  //     break;
+  //   }
+  //   if (std::abs(work2[2*i + 1]) > 1e-9) {
+  //     std::cout << "PPPM_MAZE: Smooth kernel application failed at index " << i << ": imaginary part = "
+  //       << work2[2*i + 1] << std::endl;
+  //     error->all(FLERR, "PPPM_MAZE: Smooth kernel application failed, work2 has non-zero imaginary part");
+  //     break;
+  //   }
+  // }
+  // // if (flag) {
+  // //   error->all(FLERR, "PPPM_MAZE: Smooth kernel application failed, work2 differs from work1");
+  // // }
+
+
   // Bring density values back to 3d brick
   n = 0;
   for (int iz = nzlo_in; iz <= nzhi_in; ++iz) {
     for (int iy = nylo_in; iy <= nyhi_in; ++iy) {
       for (int ix = nxlo_in; ix <= nxhi_in; ++ix) {
+        // std::cout << "Setting density_brick at (" << ix << ", " << iy << ", " << iz << ") from work2[" << n << "]" << std::endl;
+        // double correct = density_brick[iz][iy][ix];
+        // if (std::abs(work2[n] - correct) > 1e-7) {
+        //   std::cout << "PPPM_MAZE: Smooth kernel application failed at index (" << ix << ", " << iy << ", " << iz << "): work2 = "
+        //     << work2[n] << ", density_brick = " << correct << std::endl;
+        //   error->all(FLERR, "PPPM_MAZE: Smooth kernel application failed, work2 differs from density_brick");
+        // }
         density_brick[iz][iy][ix] = work2[n];
+        // density_brick[iz][iy][ix] = -100;
         n += 2; // Skip imaginary part
       }
     }
