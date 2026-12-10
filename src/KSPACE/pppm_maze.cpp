@@ -347,13 +347,16 @@ void PPPM_MAZE::set_smooth_kernel_gauss()
   double app;
   for (int k = nzlo_in; k <= nzhi_in; ++k) {
     int kk = wrap(k, nz_pppm);
-    double dk = boxlo[2] + (kk + 0.0) * delzinv; // center of the grid cell in z
+    // double dk = boxlo[2] + (kk + 0.0);
+    double dk = kk;
     for (int j = nylo_in; j <= nyhi_in; ++j) {
       int jj = wrap(j, ny_pppm);
-      double dj = boxlo[1] + (jj + 0.0) * delyinv; // center of the grid cell in y
+      // double dj = boxlo[1] + (jj + 0.0);
+      double dj = jj;
       for (int i = nxlo_in; i <= nxhi_in; ++i) {
         int ii = wrap(i, nx_pppm);
-        double di = boxlo[0] + (ii + 0.0) * delxinv; // center of the grid cell in x
+        // double di = boxlo[0] + (ii + 0.0);
+        double di = ii;
         // std::cout << "Setting smooth kernel at (" << i << ", " << j << ", " << k << ")" << std::endl;
         double dr2 = di * di + dj * dj + dk * dk;
         // alpha = 1 / (2 * sigma^2),  sigma = smoothing_sigma / delxinv (assuming uniform grid spacing)
@@ -367,8 +370,7 @@ void PPPM_MAZE::set_smooth_kernel_gauss()
 
   MPI_Allreduce(MPI_IN_PLACE, &norm, 1, MPI_DOUBLE, MPI_SUM, world);
   std::cout << "PPPM_MAZE: Normalizing smooth kernel with total sum = " << norm << std::endl;
-  lcg_dscal(1.0 / norm, density_brick); // Normalize the smooth kernel
-  lcg_dscal(scaleinv, density_brick); // Normalize by total number of grid points
+  lcg_dscal(scaleinv / norm, density_brick); // Normalize the smooth kernel
 
   brick2fft();
 
