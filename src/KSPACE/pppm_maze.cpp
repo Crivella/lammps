@@ -126,6 +126,11 @@ void PPPM_MAZE::settings(int narg, char **arg)
   } else {
     n_lcg = -1; // default value
   }
+  if (narg > 7) {
+    smooth_type = strdup(arg[7]);
+  } else {
+    smooth_type = "gauss"; // default value
+  }
 }
 
 void PPPM_MAZE::set_grid_global()
@@ -228,6 +233,8 @@ void PPPM_MAZE::allocate()
   memory->create3d_offset(p, nzlo_lcg_out, nzhi_lcg_out, nylo_lcg_out, nyhi_lcg_out, nxlo_lcg_out, nxhi_lcg_out, "pppm_maze:p");
   memory->create3d_offset(Ap, nzlo_lcg_out, nzhi_lcg_out, nylo_lcg_out, nyhi_lcg_out, nxlo_lcg_out, nxhi_lcg_out, "pppm_maze:Ap");
 
+  memory->create(smooth_kernel, 2*nfft_both, "pppm_maze:smooth_kernel");
+
   std::cout << "----------------------------------------" << std::endl;
   std::cout << "PPPM_MAZE: settings - accuracy_relative: " << accuracy_relative
             << ", lcg_tol: " << lcg_tol
@@ -235,7 +242,8 @@ void PPPM_MAZE::allocate()
             << ", do_pppm_compute: " << do_pppm_compute
             << ", do_renormalize: " << do_renormalize
             << ", do_smooth: " << do_smooth << std::endl
-            << ", n_lcg: " << n_lcg
+            << ", n_lcg: " << n_lcg << std::endl
+            << ", smooth_type: " << smooth_type
             << std::endl;
 
   std::cout << "nxlo_in = " << nxlo_in << ", nxhi_in = " << nxhi_in << std::endl;
@@ -289,7 +297,7 @@ void PPPM_MAZE::setup()
   // call base class setup
   PPPM::setup();
 
-  set_smooth_kernel_gauss(); // Set the smooth kernel for charge distribution smoothing
+  set_smooth_kernel(); // Set the smooth kernel for charge distribution smoothing
   write_smooth_kernel_vtk(); // Write the smooth kernel to a VTK file for visualization
 
   // additional setup for PPPM_MAZE if needed
@@ -306,7 +314,7 @@ void PPPM_MAZE::make_rho()
   // call base class make_rho
   PPPM::make_rho();
 
-  if ( !do_pppm_compute ) {
+  // if ( !do_pppm_compute ) {
     // For our formula i want q(r) not rho(r), to avoid having the 1/h^2 factor in the laplace operator
     // Renormalize done in verlet_poisson
     // if (do_renormalize) {
@@ -318,16 +326,11 @@ void PPPM_MAZE::make_rho()
     // remap from 3d decomposition to FFT decomposition
       gc->reverse_comm(Grid3d::KSPACE,this,REVERSE_RHO,1,sizeof(FFT_SCALAR),
         gc_buf1,gc_buf2,MPI_FFT_SCALAR);
-  }
+  // }
 }
 
 void PPPM_MAZE::set_smooth_kernel_gauss()
 {
-  if (smooth_kernel) {
-    return;
-  }
-  memory->create(smooth_kernel, 2*nfft_both, "pppm_maze:smooth_kernel");
-
   bigint ngridtotal = (bigint) nx_pppm * ny_pppm * nz_pppm;
   double scaleinv = 1.0/ngridtotal;
 
@@ -475,11 +478,6 @@ void PPPM_MAZE::smooth_rho_gauss()
 
 void PPPM_MAZE::set_smooth_kernel_wedland()
 {
-  if (smooth_kernel) {
-    return;
-  }
-  memory->create(smooth_kernel, 2*nfft, "pppm_maze:smooth_kernel");
-
   bigint ngridtotal = (bigint) nx_pppm * ny_pppm * nz_pppm;
   double scaleinv = 1.0/ngridtotal;
 
@@ -489,62 +487,77 @@ void PPPM_MAZE::set_smooth_kernel_wedland()
          ngrid*sizeof(FFT_SCALAR));
 
   double sigma = smooth_sigma * delxinv; // smoothing width in real space, can be adjusted
-  double sigma2 = sigma * sigma;
-  double alpha = 1.0 / (2.0 * sigma2); // smoothing parameter for Gaussian kernel
+  double r, t;
 
   std::cout << "PPPM_MAZE: Setting smooth kernel wedland = " << sigma << ", alpha = " << alpha << std::endl;
 
-  // Set a gaussian smooth kernel for P3M smoothing
+  // Set a Wendland C2 smooth kernel for P3M smoothing
+  double norm = 0.0;
+  double app;
   for (int k = nzlo_in; k <= nzhi_in; ++k) {
     int kk = wrap(k, nz_pppm);
-    double dk = boxlo[2] + (kk + 0.0) * delzinv; // center of the grid cell in z
+    double dk = kk;
     for (int j = nylo_in; j <= nyhi_in; ++j) {
       int jj = wrap(j, ny_pppm);
-      double dj = boxlo[1] + (jj + 0.0) * delyinv; // center of the grid cell in y
+      double dj = jj;
       for (int i = nxlo_in; i <= nxhi_in; ++i) {
         int ii = wrap(i, nx_pppm);
-        double di = boxlo[0] + (ii + 0.0) * delxinv; // center of the grid cell in x
-        // std::cout << "Setting smooth kernel at (" << i << ", " << j << ", " << k << ")" << std::endl;
+        double di = ii;
         double dr2 = di * di + dj * dj + dk * dk;
-        // alpha = 1 / (2 * sigma^2),  sigma = smoothing_sigma / delxinv (assuming uniform grid spacing)
-        // alpha = 800.5; // smoothing parameter, can be adjusted
-        
-        // density_brick[k][j][i] = std::pow(1.0 - t, 4) * (4.0*t + 1);
+        r = std::sqrt(dr2);
+        if (r <= sigma) {
+          t = r / sigma;
+          app = std::pow(1.0 - t, 4) * (4.0*t + 1.0);  // Wendland C2 kernel
+        } else {
+          app = 0.0;
+        }
+        density_brick[k][j][i] = app;
+        norm += app;
       }
     }
   }
 
-  // gc->reverse_comm(Grid3d::KSPACE,this,REVERSE_RHO,1,sizeof(FFT_SCALAR),
-  //                  gc_buf1,gc_buf2,MPI_FFT_SCALAR);
+  MPI_Allreduce(MPI_IN_PLACE, &norm, 1, MPI_DOUBLE, MPI_SUM, world);
+  std::cout << "PPPM_MAZE: Normalizing smooth kernel with total sum = " << norm << std::endl;
+  lcg_dscal(scaleinv / norm, density_brick); // Normalize the smooth kernel
+
   brick2fft();
 
-  // Do FFTs
   int n;
-
-  // Transform gaussian smooth kernel to Fourier space
+  // Transform Wendland C2 smooth kernel to Fourier space
   n = 0;
   for (int i = 0; i < nfft; i++) {
     work1[n++] = density_fft[i];
     work1[n++] = ZEROF;
   }
-
   fft1->compute(work1,work1,FFT3d::FORWARD);
 
   // Store smooth kernel in Fourier space in smooth_kernel array
-  // std::memcpy(smooth_kernel, work1, 2 * nfft_both * sizeof(FFT_SCALAR));
   for (int i = 0; i < 2*nfft; ++i) {
-    smooth_kernel[i] = work1[i] * scaleinv;  // Normalize by total number of grid points
+    smooth_kernel[i] = work1[i];  // Normalize by total number of grid points
   }
-  // for (int i = 0; i < nfft; ++i) {
-  //   smooth_kernel[2*i] = scaleinv;   // Test with uniform kernel
-  //   smooth_kernel[2*i + 1] = ZEROF;  // Test with uniform kernel
-  // }
-  write_smooth_kernel_vtk();
+}
+
+void PPPM_MAZE::set_smooth_kernel() {
+  if (do_smooth) {
+    if (std::strcmp(smooth_type, "gauss") == 0) {
+      std:cout << "PPPM_MAZE: Using Gaussian smooth kernel" << std::endl;
+      set_smooth_kernel_gauss();
+    } else if (std::strcmp(smooth_type, "wedland") == 0) {
+      std::cout << "PPPM_MAZE: Using Wendland smooth kernel" << std::endl;
+      set_smooth_kernel_wedland();
+    } else {
+      error->all(FLERR, std::string("PPPM_MAZE: Unknown smooth kernel type: ") + smooth_type);
+    }
+    set_smooth_kernel_gauss();
+    // set_smooth_kernel_wedland();
+  }
 }
 
 void PPPM_MAZE::smooth_rho() {
   if (do_smooth) {
     smooth_rho_gauss();
+    // smooth_rho_wedland();
   }
 }
 
@@ -927,10 +940,10 @@ int PPPM_MAZE::verlet_poisson()
 
 void PPPM_MAZE::fieldforce()
 {
-  if (do_pppm_compute) {
-    PPPM::fieldforce();
-    return;
-  }
+  // if (do_pppm_compute) {
+  //   PPPM::fieldforce();
+  //   return;
+  // }
   int i, l, m, n, nx, ny, nz, mx, my, mz;
   double dx, dy, dz;
   double x0, y0, z0;
@@ -1008,10 +1021,10 @@ void PPPM_MAZE::fieldforce()
 
 void PPPM_MAZE::compute(int eflag, int vflag)
 {
-  if (do_pppm_compute) {
-    PPPM::compute(eflag, vflag);
-    return;
-  }
+  // if (do_pppm_compute) {
+  //   PPPM::compute(eflag, vflag);
+  //   return;
+  // }
   int iter_conv = 0;
 
   if (atom->natoms != natoms_original) {

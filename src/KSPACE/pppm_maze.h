@@ -59,6 +59,7 @@ class PPPM_MAZE : public PPPM {
     int do_smooth;    // flag to indicate if smoothing is applied
     double lcg_tol;    // tolerance for local charge density convergence
     double smooth_sigma;    // smoothing parameter for charge distribution smoothing
+    const char *smooth_type;    // type of smoothing kernel (e.g., "gauss", "wedland")
 
     // int lcg_cnt_flag;        // flag to indicate if the local charge density has been computed
     // double ***lcg_brick_in;    // local charge density on the grid
@@ -92,6 +93,7 @@ class PPPM_MAZE : public PPPM {
     void make_rho() override;
     FFT_SCALAR *smooth_kernel;      // smooth kernel for charge distribution smoothing
     // double ***smooth_kernel_brick;    // smooth kernel for charge distribution smoothing
+    void set_smooth_kernel();
     void set_smooth_kernel_gauss();
     void set_smooth_kernel_wedland();
     void write_smooth_kernel_vtk();
