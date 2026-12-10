@@ -343,6 +343,8 @@ void PPPM_MAZE::set_smooth_kernel_gauss()
   std::cout << "PPPM_MAZE: Setting smooth kernel with sigma = " << sigma << ", alpha = " << alpha << std::endl;
 
   // Set a gaussian smooth kernel for P3M smoothing
+  double norm = 0.0;
+  double app;
   for (int k = nzlo_in; k <= nzhi_in; ++k) {
     int kk = wrap(k, nz_pppm);
     double dk = boxlo[2] + (kk + 0.0) * delzinv; // center of the grid cell in z
@@ -356,14 +358,18 @@ void PPPM_MAZE::set_smooth_kernel_gauss()
         double dr2 = di * di + dj * dj + dk * dk;
         // alpha = 1 / (2 * sigma^2),  sigma = smoothing_sigma / delxinv (assuming uniform grid spacing)
         // alpha = 800.5; // smoothing parameter, can be adjusted
-        
-        density_brick[k][j][i] = exp(-alpha * dr2);
+        app = exp(-alpha * dr2);
+        density_brick[k][j][i] = app;
+        norm += app;
       }
     }
   }
 
-  // gc->reverse_comm(Grid3d::KSPACE,this,REVERSE_RHO,1,sizeof(FFT_SCALAR),
-  //                  gc_buf1,gc_buf2,MPI_FFT_SCALAR);
+  MPI_Allreduce(MPI_IN_PLACE, &norm, 1, MPI_DOUBLE, MPI_SUM, world);
+  std::cout << "PPPM_MAZE: Normalizing smooth kernel with total sum = " << norm << std::endl;
+  lcg_dscal(1.0 / norm, density_brick); // Normalize the smooth kernel
+  lcg_dscal(scaleinv, density_brick); // Normalize by total number of grid points
+
   brick2fft();
 
   // Do FFTs
@@ -381,7 +387,7 @@ void PPPM_MAZE::set_smooth_kernel_gauss()
   // Store smooth kernel in Fourier space in smooth_kernel array
   // std::memcpy(smooth_kernel, work1, 2 * nfft_both * sizeof(FFT_SCALAR));
   for (int i = 0; i < 2*nfft; ++i) {
-    smooth_kernel[i] = work1[i] * scaleinv;  // Normalize by total number of grid points
+    smooth_kernel[i] = work1[i];  // Normalize by total number of grid points
   }
   // for (int i = 0; i < nfft; ++i) {
   //   smooth_kernel[2*i] = scaleinv;   // Test with uniform kernel
