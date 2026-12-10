@@ -327,11 +327,12 @@ void PPPM_MAZE::set_smooth_kernel_gauss()
   memset(&(density_brick[nzlo_out][nylo_out][nxlo_out]),0,
          ngrid*sizeof(FFT_SCALAR));
 
-  double sigma = smooth_sigma * delxinv; // smoothing width in real space, can be adjusted
-  double sigma2 = sigma * sigma;
-  double alpha = 1.0 / (2.0 * sigma2); // smoothing parameter for Gaussian kernel
+  double sigma, alpha;
+  sigma = 1 / (g_ewald * std::sqrt(2.0));  // Compute sigma based on the g_ewal calculated by PPPM
+  sigma = sigma * delxinv;  // Bring sigma into grid units
+  alpha = 1.0 / (2.0 * sigma * sigma); // smoothing parameter for Gaussian kernel
 
-  std::cout << "PPPM_MAZE: Setting smooth kernel with sigma = " << sigma << ", alpha = " << alpha << std::endl;
+  std::cout << "PPPM_MAZE: Setting smooth kernel with sigma = " << sigma / delxinv << ", alpha = " << alpha << std::endl;
 
   // Set a gaussian smooth kernel for P3M smoothing
   double norm = 0.0;
