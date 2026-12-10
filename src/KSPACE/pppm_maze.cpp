@@ -549,8 +549,6 @@ void PPPM_MAZE::set_smooth_kernel() {
     } else {
       error->all(FLERR, std::string("PPPM_MAZE: Unknown smooth kernel type: ") + smooth_type);
     }
-    set_smooth_kernel_gauss();
-    // set_smooth_kernel_wedland();
   }
 }
 
