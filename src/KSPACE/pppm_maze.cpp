@@ -50,11 +50,13 @@ static constexpr FFT_SCALAR ZEROF = 0.0;
 
 #define brick_MAX_ITER 100000
 
+int wrap(int i, int n) {
+  return i > n / 2 ? i - n : i;
+}
+
 PPPM_MAZE::PPPM_MAZE(LAMMPS *lmp) : PPPM(lmp), 
   gc_lcg(nullptr), gc_lcg_buf1(nullptr), gc_lcg_buf2(nullptr),
-  // laplace_filtered(nullptr),
   laplace_tmp(nullptr),
-  // brick_brick_in(nullptr),
   brick_tmp(nullptr),
   prev_phi(nullptr), curr_phi(nullptr), y(nullptr),
   r(nullptr), p(nullptr), Ap(nullptr),
@@ -96,38 +98,37 @@ void PPPM_MAZE::settings(int narg, char **arg)
     error->all(FLERR, 1, "Invalid relative accuracy {:g} for kspace_style {}",
                accuracy_relative, force->kspace_style);
 
-  if (narg > 1) {
-    lcg_tol = fabs(utils::numeric(FLERR,arg[1],false,lmp));
+  int cnt_arg = 1;
+  if (narg > cnt_arg) {
+    lcg_tol = fabs(utils::numeric(FLERR,arg[cnt_arg],false,lmp));
   } else {
     lcg_tol = 1.0e-1; // default value
   }
-  if (narg > 2) {
-    smooth_sigma = fabs(utils::numeric(FLERR,arg[2],false,lmp));
+
+  cnt_arg++;
+  if (narg > cnt_arg) {
+    smooth_sigma = fabs(utils::numeric(FLERR,arg[cnt_arg],false,lmp));
   } else {
     smooth_sigma = 1.0; // default value
   }
-  if (narg > 3) {
-    do_pppm_compute = utils::numeric(FLERR,arg[3],false,lmp);
-  } else {
-    do_pppm_compute = 1; // default value
-  }
-  if (narg > 4) {
-    do_renormalize = utils::numeric(FLERR,arg[4],false,lmp);
-  } else {
-    do_renormalize = 0; // default value
-  }
-  if (narg > 5) {
-    do_smooth = utils::numeric(FLERR,arg[5],false,lmp);
+
+  cnt_arg++;
+  if (narg > cnt_arg) {
+    do_smooth = utils::numeric(FLERR,arg[cnt_arg],false,lmp);
   } else {
     do_smooth = 0; // default value
   }
-  if (narg > 6) {
-    n_lcg = utils::numeric(FLERR,arg[6],false,lmp);
+
+  cnt_arg++;
+  if (narg > cnt_arg) {
+    n_lcg = utils::numeric(FLERR,arg[cnt_arg],false,lmp);
   } else {
     n_lcg = -1; // default value
   }
-  if (narg > 7) {
-    smooth_type = strdup(arg[7]);
+
+  cnt_arg++;
+  if (narg > cnt_arg) {
+    smooth_type = strdup(arg[cnt_arg]);
   } else {
     smooth_type = "gauss"; // default value
   }
@@ -146,8 +147,6 @@ void PPPM_MAZE::allocate()
 {
   // call base class allocate
   PPPM::allocate();
-
-  // n_lcg = 40;
 
   nzlo_lcg_in = nzlo_in;
   nzhi_lcg_in = nzhi_in;
@@ -239,8 +238,6 @@ void PPPM_MAZE::allocate()
   std::cout << "PPPM_MAZE: settings - accuracy_relative: " << accuracy_relative
             << ", lcg_tol: " << lcg_tol
             << ", smooth_sigma: " << smooth_sigma << std::endl
-            << ", do_pppm_compute: " << do_pppm_compute
-            << ", do_renormalize: " << do_renormalize
             << ", do_smooth: " << do_smooth << std::endl
             << ", n_lcg: " << n_lcg << std::endl
             << ", smooth_type: " << smooth_type
@@ -281,9 +278,10 @@ void PPPM_MAZE::deallocate()
 
   memory->destroy3d_offset(prev_phi, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
   memory->destroy3d_offset(curr_phi, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
-  // memory->destroy3d_offset(brick_brick_in, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
+  
   memory->destroy3d_offset(brick_tmp, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
   memory->destroy3d_offset(laplace_tmp, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
+
   memory->destroy3d_offset(y, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
   memory->destroy3d_offset(r, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
   memory->destroy3d_offset(p, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
@@ -304,31 +302,21 @@ void PPPM_MAZE::setup()
   std::cout << "PPPM_MAZE: Setup complete." << std::endl;
 }
 
-int wrap(int i, int n) {
-  // return i;
-  return i > n / 2 ? i - n : i;
-}
-
 void PPPM_MAZE::make_rho()
 {
   // call base class make_rho
   PPPM::make_rho();
 
-  // if ( !do_pppm_compute ) {
-    // For our formula i want q(r) not rho(r), to avoid having the 1/h^2 factor in the laplace operator
-    // Renormalize done in verlet_poisson
-    // if (do_renormalize) {
-    //   brick_dscal(1.0 / delvolinv, density_brick); // Scale density by inverse of cell volume
-    // }
-
-    // all procs communicate density values from their ghost cells
-    //   to fully sum contribution in their 3d bricks
-    // remap from 3d decomposition to FFT decomposition
-      gc->reverse_comm(Grid3d::KSPACE,this,REVERSE_RHO,1,sizeof(FFT_SCALAR),
-        gc_buf1,gc_buf2,MPI_FFT_SCALAR);
-  // }
+  gc->reverse_comm(Grid3d::KSPACE,this,REVERSE_RHO,1,sizeof(FFT_SCALAR),
+    gc_buf1,gc_buf2,MPI_FFT_SCALAR);
 }
 
+/*
+Allocate and initialize the Gaussian smoothing kernel in Fourier space.
+The kernel is generated in real space as a 3D Gaussian function, normalized, and then transformed
+to Fourier space using the forward FFT.
+The resulting Fourier-space kernel is stored in the grid structure for later use in smoothing the charge distribution.
+*/
 void PPPM_MAZE::set_smooth_kernel_gauss()
 {
   bigint ngridtotal = (bigint) nx_pppm * ny_pppm * nz_pppm;
@@ -400,7 +388,97 @@ void PPPM_MAZE::set_smooth_kernel_gauss()
   // }
 }
 
-void PPPM_MAZE::smooth_rho_gauss()
+/*
+Allocate and initialize the Wendland C2 smoothing kernel in Fourier space.
+The kernel is the normalized Wendland C2 screening density (compact support r <= sigma):
+    rho(r) propto (1 - r/sigma)^4 * (4*r/sigma + 1), for r <= sigma, 0 otherwise.
+It is generated in real space, normalized discretely (as done for the Gaussian kernel) and then
+transformed to Fourier space using the forward FFT.
+*/
+void PPPM_MAZE::set_smooth_kernel_wedland()
+{
+  bigint ngridtotal = (bigint) nx_pppm * ny_pppm * nz_pppm;
+  double scaleinv = 1.0/ngridtotal;
+
+  boxlo = domain->boxlo;
+
+  memset(&(density_brick[nzlo_out][nylo_out][nxlo_out]),0,
+         ngrid*sizeof(FFT_SCALAR));
+
+  double sigma = smooth_sigma * delxinv; // smoothing width in real space, can be adjusted
+  double r, t;
+
+  std::cout << "PPPM_MAZE: Setting smooth kernel wedland = " << sigma << ", alpha = " << alpha << std::endl;
+
+  // Set a Wendland C2 smooth kernel for P3M smoothing
+  double norm = 0.0;
+  double app;
+  for (int k = nzlo_in; k <= nzhi_in; ++k) {
+    int kk = wrap(k, nz_pppm);
+    double dk = kk;
+    for (int j = nylo_in; j <= nyhi_in; ++j) {
+      int jj = wrap(j, ny_pppm);
+      double dj = jj;
+      for (int i = nxlo_in; i <= nxhi_in; ++i) {
+        int ii = wrap(i, nx_pppm);
+        double di = ii;
+        double dr2 = di * di + dj * dj + dk * dk;
+        r = std::sqrt(dr2);
+        if (r <= sigma) {
+          t = r / sigma;
+          app = std::pow(1.0 - t, 4) * (4.0*t + 1.0);  // Wendland C2 kernel
+        } else {
+          app = 0.0;
+        }
+        density_brick[k][j][i] = app;
+        norm += app;
+      }
+    }
+  }
+
+  MPI_Allreduce(MPI_IN_PLACE, &norm, 1, MPI_DOUBLE, MPI_SUM, world);
+  std::cout << "PPPM_MAZE: Normalizing smooth kernel with total sum = " << norm << std::endl;
+  brick_dscal(scaleinv / norm, density_brick); // Normalize the smooth kernel
+
+  brick2fft();
+
+  int n;
+  // Transform Wendland C2 smooth kernel to Fourier space
+  n = 0;
+  for (int i = 0; i < nfft; i++) {
+    work1[n++] = density_fft[i];
+    work1[n++] = ZEROF;
+  }
+  fft1->compute(work1,work1,FFT3d::FORWARD);
+
+  // Store smooth kernel in Fourier space in smooth_kernel array
+  for (int i = 0; i < 2*nfft; ++i) {
+    smooth_kernel[i] = work1[i];  // Normalize by total number of grid points
+  }
+}
+
+/*
+Apply the selected smooth kernel to the charge density in Fourier space.
+*/
+void PPPM_MAZE::set_smooth_kernel() {
+  if (do_smooth) {
+    if (std::strcmp(smooth_type, "gauss") == 0) {
+      std:cout << "PPPM_MAZE: Using Gaussian smooth kernel" << std::endl;
+      set_smooth_kernel_gauss();
+    } else if (std::strcmp(smooth_type, "wedland") == 0) {
+      std::cout << "PPPM_MAZE: Using Wendland smooth kernel" << std::endl;
+      set_smooth_kernel_wedland();
+    } else {
+      error->all(FLERR, std::string("PPPM_MAZE: Unknown smooth kernel type: ") + smooth_type);
+    }
+  }
+}
+
+/*
+Smooth the charge density in Fourier space by multiplying with the smooth kernel.
+rho = FFT^{-1} ( smooth_kernel * FFT(rho) )
+*/
+void PPPM_MAZE::smooth_rho_fft()
 {
   int n;
   brick2fft();
@@ -476,89 +554,19 @@ void PPPM_MAZE::smooth_rho_gauss()
   std::cout << "PPPM_MAZE: make_rho complete." << std::endl;
 }
 
-void PPPM_MAZE::set_smooth_kernel_wedland()
-{
-  bigint ngridtotal = (bigint) nx_pppm * ny_pppm * nz_pppm;
-  double scaleinv = 1.0/ngridtotal;
-
-  boxlo = domain->boxlo;
-
-  memset(&(density_brick[nzlo_out][nylo_out][nxlo_out]),0,
-         ngrid*sizeof(FFT_SCALAR));
-
-  double sigma = smooth_sigma * delxinv; // smoothing width in real space, can be adjusted
-  double r, t;
-
-  std::cout << "PPPM_MAZE: Setting smooth kernel wedland = " << sigma << ", alpha = " << alpha << std::endl;
-
-  // Set a Wendland C2 smooth kernel for P3M smoothing
-  double norm = 0.0;
-  double app;
-  for (int k = nzlo_in; k <= nzhi_in; ++k) {
-    int kk = wrap(k, nz_pppm);
-    double dk = kk;
-    for (int j = nylo_in; j <= nyhi_in; ++j) {
-      int jj = wrap(j, ny_pppm);
-      double dj = jj;
-      for (int i = nxlo_in; i <= nxhi_in; ++i) {
-        int ii = wrap(i, nx_pppm);
-        double di = ii;
-        double dr2 = di * di + dj * dj + dk * dk;
-        r = std::sqrt(dr2);
-        if (r <= sigma) {
-          t = r / sigma;
-          app = std::pow(1.0 - t, 4) * (4.0*t + 1.0);  // Wendland C2 kernel
-        } else {
-          app = 0.0;
-        }
-        density_brick[k][j][i] = app;
-        norm += app;
-      }
-    }
-  }
-
-  MPI_Allreduce(MPI_IN_PLACE, &norm, 1, MPI_DOUBLE, MPI_SUM, world);
-  std::cout << "PPPM_MAZE: Normalizing smooth kernel with total sum = " << norm << std::endl;
-  brick_dscal(scaleinv / norm, density_brick); // Normalize the smooth kernel
-
-  brick2fft();
-
-  int n;
-  // Transform Wendland C2 smooth kernel to Fourier space
-  n = 0;
-  for (int i = 0; i < nfft; i++) {
-    work1[n++] = density_fft[i];
-    work1[n++] = ZEROF;
-  }
-  fft1->compute(work1,work1,FFT3d::FORWARD);
-
-  // Store smooth kernel in Fourier space in smooth_kernel array
-  for (int i = 0; i < 2*nfft; ++i) {
-    smooth_kernel[i] = work1[i];  // Normalize by total number of grid points
-  }
-}
-
-void PPPM_MAZE::set_smooth_kernel() {
-  if (do_smooth) {
-    if (std::strcmp(smooth_type, "gauss") == 0) {
-      std:cout << "PPPM_MAZE: Using Gaussian smooth kernel" << std::endl;
-      set_smooth_kernel_gauss();
-    } else if (std::strcmp(smooth_type, "wedland") == 0) {
-      std::cout << "PPPM_MAZE: Using Wendland smooth kernel" << std::endl;
-      set_smooth_kernel_wedland();
-    } else {
-      error->all(FLERR, std::string("PPPM_MAZE: Unknown smooth kernel type: ") + smooth_type);
-    }
-  }
-}
 
 void PPPM_MAZE::smooth_rho() {
   if (do_smooth) {
-    smooth_rho_gauss();
-    // smooth_rho_wedland();
+    smooth_rho_fft();
   }
 }
 
+/*
+`x = val`
+
+@param x: the 3-D array to be set
+@param val: the value to set the array elements to
+*/
 void PPPM_MAZE::brick_set(double ***x, double val) {
   for (int k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
     for (int j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
@@ -569,6 +577,12 @@ void PPPM_MAZE::brick_set(double ***x, double val) {
   }
 }
 
+/*
+`dst = src`
+
+@param src: the source 3-D array
+@param dst: the destination 3-D array where the data is copied to
+*/
 void PPPM_MAZE::brick_copy(double*** src, double*** dst) {
   // std::cout << "PPPM_MAZE: Copying data from src " << src << " to dst " << dst << std::endl << std::flush;
   for (int k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
@@ -593,7 +607,14 @@ void PPPM_MAZE::brick_check_nan(double ***x, const char *array_name)
   }
 }
 
-/* z = alpha * x + y */
+/*
+`z = alpha * x + y`
+
+@param alpha: the scalar multiplier
+@param x: the first 3-D array
+@param y: the second 3-D array
+@param z: the destination 3-D array where the result is stored
+*/
 void PPPM_MAZE::brick_daxpy(double alpha, double*** x, double*** y, double*** z)
 {
   for (int k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
@@ -605,7 +626,12 @@ void PPPM_MAZE::brick_daxpy(double alpha, double*** x, double*** y, double*** z)
   }
 }
 
-/* z = alpha * x */
+/*
+`x = alpha * x`
+
+@param alpha: the scalar multiplier
+@param x: the 3-D array to be scaled
+*/
 void PPPM_MAZE::brick_dscal(double alpha, double*** x)
 {
   for (int k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
@@ -617,7 +643,14 @@ void PPPM_MAZE::brick_dscal(double alpha, double*** x)
   }
 }
 
-/** z = <x, y> */
+/*
+`z = <x, y>`
+
+@param x: the first 3-D array
+@param y: the second 3-D array
+
+@return the dot product of the two 3-D arrays
+*/
 double PPPM_MAZE::brick_ddot(double*** x, double*** y)
 {
   double sum = 0.0;
@@ -635,7 +668,7 @@ double PPPM_MAZE::brick_ddot(double*** x, double*** y)
   return global_sum;
 }
 
-/** z = ||x||_inf */
+/* z = ||x||_inf */
 double PPPM_MAZE::brick_norm_inf(double*** x)
 {
   double max = 0.0;
@@ -656,87 +689,33 @@ double PPPM_MAZE::brick_norm_inf(double*** x)
   return global_max;
 }
 
-void PPPM_MAZE::print222(double*** x, const char* name) {
-  std::cout << "Printing " << name << ":" << std::endl;
-  for (int k = -1; k <= 1; ++k) {
-    for (int j = -1; j <= 1; ++j) {
-      // int i = 0;
-      for (int i = -1; i <= 1; ++i) {
-        std::cout << "| " << name << "[" << k << "][" << j << "][" << i << "] = " << x[k][j][i] << std::endl;
-      }
-    }
-  }
-}
+/* 
+Apply a 3-D Laplace filter to a 3-D array with cyclic boundary conditions. `dst = A . src`
 
-/* dst = A . src  where A is the Laplace operator */
+@param src: the source 3-D array to which the Laplace filter is applied
+@param dst: the destination 3-D array where the result of the Laplace filter is stored (can be the same as src)
+*/
 void PPPM_MAZE::laplace_filter(double ***src, double ***dst) {
   int i, j, k;
 
   double **km1, **kp1;
   double *jm1, *jp1;
 
-  // Copy src to laplace_tmp as the array that allows for ghost cell communication
-  if ( src != laplace_tmp ) {
-    brick_copy(src, laplace_tmp);
+  if ( src == laplace_tmp ) {
+    error->all(FLERR, "PPPM_MAZE: laplace_filter called with src == laplace_tmp, which is not allowed.");
   }
+  // Copy src to laplace_tmp as the array that allows for ghost cell communication
+  brick_copy(src, laplace_tmp);
   gc_lcg->forward_comm(Grid3d::KSPACE,this,FORWARD_LAPLACE,1,sizeof(double),
                      gc_lcg_buf1,gc_lcg_buf2,MPI_DOUBLE);
 
-  // // Test 20 real laplace filter to see that it is doing what i want it to
-  // for (k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
-  //   for (j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
-  //     for (i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
-  //       laplace_tmp[k][j][i] = 0.0;
-  //     }
-  //   }
-  // }
-  // laplace_tmp[0][0][0] = 100.0;
-  // gc_lcg->forward_comm(Grid3d::KSPACE,this,FORWARD_LAPLACE,1,sizeof(double),
-  //                   gc_lcg_buf1,gc_lcg_buf2,MPI_DOUBLE);
-
-  // print222(laplace_tmp, "laplace_tmp before iterations");
-  // for (int iter=0; iter<20; ++iter) {
-  //   for (k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
-  //     km1 = laplace_tmp[k-1];
-  //     kp1 = laplace_tmp[k+1];
-  //     for (j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
-  //       jm1 = laplace_tmp[k][j-1];
-  //       jp1 = laplace_tmp[k][j+1];
-  //       for (i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
-  //         dst[k][j][i] = 
-  //           laplace_tmp[k][j][i-1] + laplace_tmp[k][j][i+1] \
-  //             + km1[j][i] + kp1[j][i] \
-  //             + jm1[i] + jp1[i] \
-  //             - 6.0 * laplace_tmp[k][j][i];
-  //       }
-  //     }
-  //   }
-  //   brick_copy(dst, laplace_tmp);
-  //   gc_lcg->forward_comm(Grid3d::KSPACE,this,FORWARD_LAPLACE,1,sizeof(double),
-  //                     gc_lcg_buf1,gc_lcg_buf2,MPI_DOUBLE);
-  //   print222(laplace_tmp, ("laplace_tmp after iteration " + std::to_string(iter+1)).c_str());
-  // }
-  // error->all(FLERR, "PPPM_MAZE: Laplace filter test complete. Exiting.");
-
-  // std::cout << "PPPM_MAZE: Applying Laplace filter to " << src << " and storing result in " << dst << std::endl
-  //   << "nxlo_lcg_in = " << nxlo_lcg_in << ", nxhi_lcg_in = " << nxhi_lcg_in << std::endl
-  //   << "nylo_lcg_in = " << nylo_lcg_in << ", nyhi_lcg_in = " << nyhi_lcg_in << std::endl
-  //   << "nzlo_lcg_in = " << nzlo_lcg_in << ", nzhi_lcg_in = " << nzhi_lcg_in << std::endl
-  //   << "------------------------------------------" << std::endl
-  //   << "nzlo_lcg_out = " << nzlo_lcg_out << ", nzhi_lcg_out = " << nzhi_lcg_out << std::endl
-  //   << "nylo_lcg_out = " << nylo_lcg_out << ", nyhi_lcg_out = " << nyhi_lcg_out << std::endl
-  //   << "nxlo_lcg_out = " << nxlo_lcg_out << ", nxhi_lcg_out = " << nxhi_lcg_out << std::endl
-  //   << "------------------------------------------" << std::endl;
   for (k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
-    // std::cout << "Processing slice k = " << k << std::endl << std::flush;
     km1 = laplace_tmp[k-1];
     kp1 = laplace_tmp[k+1];
     for (j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
-      // std::cout << "  Processing row j = " << j << std::endl << std::flush;
       jm1 = laplace_tmp[k][j-1];
       jp1 = laplace_tmp[k][j+1];
       for (i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
-        // std::cout << "    Processing column i = " << i << std::endl << std::flush;
         dst[k][j][i] = 
           laplace_tmp[k][j][i-1] + laplace_tmp[k][j][i+1] \
             + km1[j][i] + kp1[j][i] \
@@ -745,14 +724,16 @@ void PPPM_MAZE::laplace_filter(double ***src, double ***dst) {
       }
     }
   }
-  // brick_dscal(delxinv * delxinv, dst); // Scale by 1/h^2 for the Laplace operator
-  // std::cout << "PPPM_MAZE: Laplace filter applied." << std::endl;
 }
 
+/*
+Update the potential field using the Verlet integration scheme. `phi_(t+1) = 2 * phi_t - phi_(t-1)`.
+`curr_phi` is updated with the new potential values, and `prev_phi` is updated with the old potential
+values for the next iteration.
+*/
 void PPPM_MAZE::verlet_update()
 {
   double app;
-  // double **ptr1, *ptr2;
   for (int iz=nzlo_lcg_in; iz<=nzhi_lcg_in; ++iz) {
     for (int iy=nylo_lcg_in; iy<=nyhi_lcg_in; ++iy) {
       for (int ix=nxlo_lcg_in; ix<=nxhi_lcg_in; ++ix) {
@@ -764,31 +745,31 @@ void PPPM_MAZE::verlet_update()
   }
 }
 
-int PPPM_MAZE::conj_grad(double ***b, double ***x0, double ***x, double tol) {
-  // Implement the conjugate gradient method to solve Ax = b
-  // where A is the Laplace operator, x0 is the initial guess, and tol is the tolerance for convergence
+/*
+Solve the system of linear equations `A.x = b` using the conjugate gradient method where A is the Laplace filter
+Allows in-place computation by having either `x == b` OR `x == x0`
+@param b: the right-hand side of the system of equations
+@param x0: the initial guess for the solution
+@param x: the solution to the system of equations
+@param tol: the tolerance for the solution
 
+@return the number of iterations for convergence of the LCG
+*/
+int PPPM_MAZE::conj_grad(double ***b, double ***x0, double ***x, double tol) {
   long int n = nx_pppm;
   long int n2 = n * n;
-  // long int size = nx_pppm * ny_pppm * nz_pppm; // Total number of grid points
   long int max_iter = std::min(n2, static_cast<long int>(brick_MAX_ITER));
   int iter = 0, res = -1;
   double alpha, beta, r_dot_v, rn_dot_rn, rn_dot_vn;
 
-  // Allow for inplace computation by having b == x
+  // Allow for inplace computation by having b == x (use values in b before they are overwritten)
   laplace_filter(x0, r);  // r = A . x
   // r = A . x - b
   brick_daxpy(-1.0, b, r, r);  // r = A . x - b
 
-  // std::cout << "PPPM_MAZE: LCG y, x, x0 " << y << ", " << x << ", " << x0 << std::endl << std::flush; 
-  // std::cout << "PPPM_MAZE: LCG r2_norm before = " << brick_ddot(r, r) << std::endl << std::flush;
-  
   if (x != x0) {
-    std::cout << "PPPM_MAZE: Copying initial guess x0 to x" << std::endl << std::flush;
     brick_copy(x0, x);
   }
-
-  // brick_check_nan(r, "r after initial residual computation");
   
   // p = -v = -(P^-1 . r) = - ( -r / 6.0 ) = r / 6.0
   brick_copy(r, p);  // p = r
@@ -799,10 +780,8 @@ int PPPM_MAZE::conj_grad(double ***b, double ***x0, double ***x, double tol) {
   //   r_dot_v and rn_dot_vn directly from the previous values
   r_dot_v = - brick_ddot(r, p);  // <r, v>
 
-  // std::cout << "PPPM_MAZE: LCG r_dot_v = " << r_dot_v << std::endl << std::flush;
-
-  double min_r2 = 1e20;
-  double min_rinf = 1e20;
+  // double min_r2 = 1e20;
+  // double min_rinf = 1e20;
   
   while (iter < max_iter) {
     // std::cout << "CHECK 5 1 " << std::endl << std::flush;
@@ -817,12 +796,12 @@ int PPPM_MAZE::conj_grad(double ***b, double ***x0, double ***x, double tol) {
     brick_daxpy(alpha, Ap, r, r);  // r_new = r + alpha * Ap
     
     rn_dot_rn = brick_ddot(r, r);
-    if (rn_dot_rn < min_r2) {
-      min_r2 = rn_dot_rn;
-    }
-    if (brick_norm_inf(r) < min_rinf) {
-      min_rinf = brick_norm_inf(r);
-    }
+    // if (rn_dot_rn < min_r2) {
+    //   min_r2 = rn_dot_rn;
+    // }
+    // if (brick_norm_inf(r) < min_rinf) {
+    //   min_rinf = brick_norm_inf(r);
+    // }
     // std::cout << "PPPM_MAZE: LCG r2_norm[" << iter << "] = " << rn_dot_rn 
     //   << ", p_dot_Ap = " << p_dot_Ap
     //   << ", alpha = " << alpha
@@ -838,110 +817,65 @@ int PPPM_MAZE::conj_grad(double ***b, double ***x0, double ***x, double tol) {
     beta = rn_dot_vn / r_dot_v;  // beta = <r_new, v_new> / <r, v>
     r_dot_v = rn_dot_vn;
 
+    // p_new = beta * p_old - v_new = beta * p_old + r_new / 6.0
     brick_dscal(beta, p);  // p_new = beta * p
     brick_daxpy(1.0 / 6.0, r, p, p);  // p = p - v = p + r / 6.0
-
-    // brick_check_nan(x, ("x after iteration " + std::to_string(iter)).c_str());
 
     iter++;
   }
 
   if (res == -1) {
     std::cout << "PPPM_MAZE: Conjugate gradient did not converge within " << max_iter << " iterations." << std::endl;
-    std::cout << "PPPM_MAZE: Minimum residual norm achieved: " << min_r2 << std::endl;
-    std::cout << "PPPM_MAZE: Minimum infinity norm of residual achieved: " << min_rinf << std::endl;
+    // std::cout << "PPPM_MAZE: Minimum residual norm achieved: " << min_r2 << std::endl;
+    // std::cout << "PPPM_MAZE: Minimum infinity norm of residual achieved: " << min_rinf << std::endl;
   } else {
-    std::cout << "PPPM_MAZE: Conjugate gradient converged in " << res << " iterations." << std::endl;
+    // std::cout << "PPPM_MAZE: Conjugate gradient converged in " << res << " iterations." << std::endl;
   }
 
   return res;  // Return the number of iterations taken to converge
 }
 
+/*
+Apply Verlet algorithm to compute the updated value of the field phi, with LCG + SHAKE.
+The previous `phi_prev` and current `curr_phi` fields and the `y` array are updated in place.
+
+@return the number of iterations for convergence of the LCG
+*/
 int PPPM_MAZE::verlet_poisson()
 {
-  // int i, j, k;
   int iter_conv;
   double h = 1.0 / delxinv; // Assuming uniform grid spacing in all directions
-  // Update previous and current electric fields using Verlet integration
 
   if (delxinv != delyinv || delxinv != delzinv) {
     error->all(FLERR, "PPPM_MAZE: Non-uniform grid spacing is not supported in verlet_poisson");
   }
-
-  // brick_set(brick_tmp, 1.0); // Initialize temporary brick to zero
-
-  // double test_norm = brick_ddot(curr_phi, curr_phi) / ngrid;
-  // std::cout << "PPPM_MAZE: Norm of updated electric potential = " << test_norm 
-  //   << std::endl
-  //   << "  Potential at 0 0 0 = " << curr_phi[0][0][0]
-  //   // << std::endl
-  //   // << "  Density at   0 0 0 = " << density_brick[0][0][0]
-  //   // << " q_tot: " << brick_ddot(density_brick, brick_tmp) / delvolinv
-  //   << std::endl;
-
-  // std::cout << "PPPM_MAZE: Performing Verlet update on electric field..." << std::endl;
+  // phi_p_(k+1) = 2 * phi_k - phi_(k-1)
   verlet_update();
   
-  // std::cout << "PPPM_MAZE: Applying Laplace filter to current electric field..." << std::endl;
-  // Apply Laplace filter to current electric field
-  // brick_copy(curr_phi, brick_brick_in);
+  // sigma_p = A . phi + 4 * pi * q / h = A . phi + 4 * pi * rho * h^2
   laplace_filter(curr_phi, brick_tmp);
-  // std::cout << "PPPM_MAZE: Laplace filter applied to current electric field." << std::endl;
-  // std::cout << "PPPM_MAZE: 4 * M_PI * delxinv = " << 4 * M_PI * delxinv << std::endl;
-  // std::cout << "PPPM_MAZE: delxinv = " << delxinv << std::endl;
-  // brick_daxpy(4 * M_PI * delxinv, density_brick, brick_tmp, brick_tmp);
   brick_daxpy(4 * M_PI * h * h, density_brick, brick_tmp, brick_tmp);
-  // brick_dscal(h*h, brick_tmp); // Scale by h^2 for the Laplace operator
 
-  // brick_check_nan(brick_tmp, "brick_tmp");
-
-  // check that no 
-
-  // double ***tmp;
-  // memory->create(tmp, nzhi_lcg_in-nzlo_lcg_in+1, nyhi_lcg_in-nylo_lcg_in+1, nxhi_lcg_in-nxlo_lcg_in+1, "pppm_maze:tmp");
-
-  // std::cout << "PPPM_MAZE: Adding source term to Laplace filter result..." << std::endl;
-  // sigma_p = A . phi + 4 * pi * rho / eps
-  // for (k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
-  //   for (j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
-  //     for (i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
-  //       brick_tmp[k][j][i] += 4.0 * M_PI * density_brick[k][j][i] * delxinv;
-  //     }
-  //   }
-  // }
-
-  // std::cout << "PPPM_MAZE: Solving Poisson equation using conjugate gradient method..." << std::endl;
-  // brick_check_nan(brick_tmp, "brick_tmp before");
-  // brick_check_nan(y, "y before");
+  // y_here = y_paper * 4 * pi / h  (sums directly to update the field and remove the need for 2~3 dscal)
+  // Solve A . y = sigma_p
   iter_conv = conj_grad(brick_tmp, y, y, lcg_tol);
-  // std::cout << "PPPM_MAZE: Conjugate gradient converged in " << iter_conv << " iterations." << std::endl;
-  // brick_check_nan(y, "y after");
 
   if (iter_conv < 0) {
     error->all(FLERR, "PPPM_MAZE: Conjugate gradient did not converge");
   }
 
-  // std::cout << "PPPM_MAZE: Conjugate gradient converged in " << iter_conv << " iterations." << std::endl;
-  // std::cout << "PPPM_MAZE: Updating current electric field with solution from conjugate gradient..." << std::endl;
-  // for (k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
-  //   for (j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
-  //     for (i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
-  //       curr_phi[k][j][i] -= y[k][j][i];
-  //     }
-  //   }
-  // }
-  // brick_check_nan(curr_phi, "curr_phi");
+  // phi_(k+1) = phi_p_(k+1) - y
   brick_daxpy(-1.0, y, curr_phi, curr_phi); // curr_phi = curr_phi - y
 
   return iter_conv; // Return number of iterations for convergence
 }
 
+/*
+Compute the forces on each particle by computing the field from the potential `curr_phi` using finite differences.
+New version computes the field only where the particles are located.
+*/
 void PPPM_MAZE::fieldforce()
 {
-  // if (do_pppm_compute) {
-  //   PPPM::fieldforce();
-  //   return;
-  // }
   int i, l, m, n, nx, ny, nz, mx, my, mz;
   double dx, dy, dz;
   double x0, y0, z0;
@@ -954,14 +888,10 @@ void PPPM_MAZE::fieldforce()
 
   double ***phi = curr_phi;
   double vdx, vdy, vdz;
-
-  // std::cout << "CHECK 1" << std::endl << std::flush;
   
   gc_lcg->forward_comm(Grid3d::KSPACE,this,FORWARD_FIELD,1,sizeof(double),
   gc_lcg_buf1,gc_lcg_buf2,MPI_DOUBLE);
   
-  // std::cout << "CHECK 2" << std::endl << std::flush;
-  // TODO: Add force computation and energy calculation
   for (i = 0; i < nlocal; i++) {
     nx = part2grid[i][0];
     ny = part2grid[i][1];
@@ -973,33 +903,19 @@ void PPPM_MAZE::fieldforce()
     compute_rho1d(dx,dy,dz);
     
     ekx = eky = ekz = 0.0;
-    // std::cout << "CHECK 3 4 force[" << i << "] before loop " << f[i][0] << " " << f[i][1] << " " << f[i][2] << std::endl << std::flush;
     for (n = nlower; n <= nupper; n++) {
       mz = n + nz;
-      // if (mz < nzlo_lcg_in || mz > nzhi_lcg_in) continue;
-      // if (mz == nzlo_lcg_out || mz == nzhi_lcg_out) continue;
       z0 = rho1d[2][n];
       for (m = nlower; m <= nupper; m++) {
         my = m + ny;
-        // if (my < nylo_lcg_in || my > nyhi_lcg_in) continue;
-        // if (my == nylo_lcg_out || my == nyhi_lcg_out) continue;
         y0 = z0 * rho1d[1][m];
         for (l = nlower; l <= nupper; l++) {
           mx = l + nx;
-          // if (mx < nxlo_lcg_in || mx > nxhi_lcg_in) continue;
-          // if (mx == nxlo_lcg_out || mx == nxhi_lcg_out) continue;
           x0 = y0 * rho1d[0][l];
           
-          // std::cout << "CHECK 3 5 " << mx << " " << my << " " << mz << std::endl << std::flush;
-          // std::cout << "          " << x0 << " " << y0 << " " << z0 << std::endl << std::flush;
-          
-          
-          // std::cout << "CHECK 3 6 " << mx << " " << my << " " << mz << std::endl << std::flush;
-          // std::cout << "  phi_x+1  phi_x-1 " << phi[mz][my][mx+1] << "  " << phi[mz][my][mx-1] << std::endl << std::flush;
           vdx = (phi[mz][my][mx+1] - phi[mz][my][mx-1]) * 0.5 * delxinv;
           vdy = (phi[mz][my+1][mx] - phi[mz][my-1][mx]) * 0.5 * delyinv;
           vdz = (phi[mz+1][my][mx] - phi[mz-1][my][mx]) * 0.5 * delzinv;
-          // std::cout << "CHECK 3 10 vdx: " << vdx << " vdy: " << vdy << " vdz: " << vdz << std::endl << std::flush;
           
           ekx -=  x0 * vdx;
           eky -=  x0 * vdy;
@@ -1012,19 +928,11 @@ void PPPM_MAZE::fieldforce()
     f[i][0] += qfactor * ekx;
     f[i][1] += qfactor * eky;
     f[i][2] += qfactor * ekz;
-    // std::cout << "CHECK 3 4 force[" << i << "] after loop " << f[i][0] << " " << f[i][1] << " " << f[i][2]
-    //   << std::endl << std::endl << std::flush;
   }
 }
 
 void PPPM_MAZE::compute(int eflag, int vflag)
 {
-  // if (do_pppm_compute) {
-  //   PPPM::compute(eflag, vflag);
-  //   return;
-  // }
-  int iter_conv = 0;
-
   if (atom->natoms != natoms_original) {
     qsum_qsq();
     natoms_original = atom->natoms;
@@ -1044,16 +952,17 @@ void PPPM_MAZE::compute(int eflag, int vflag)
   // map my particle charge onto my local 3d density grid
   particle_map();
   make_rho();
+  // Ewald has the smoothing baked in the green's function, here we do it explicitly
   smooth_rho();
 
-  // Compute the electric field using the Verlet method
-  iter_conv = verlet_poisson();
+  // Compute the potential using the Verlet method
+  verlet_poisson();
 
-  // calculate the force on my particles
-  // phi_to_field();
+  // Compute the force on the atoms from the potential
   fieldforce();
-  
-  // std::cout << "PPPM_MAZE: Convergence achieved in " << iter_conv << " iterations." << std::endl;
+
+  // TODO: Add energy calculation
+  // TODO: Add virial calculation
 }
 
 void PPPM_MAZE::pack_forward_grid(int which, void *vbuf, int nlist, int *list)

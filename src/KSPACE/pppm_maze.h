@@ -54,8 +54,6 @@ class PPPM_MAZE : public PPPM {
     double *gc_lcg_buf1, *gc_lcg_buf2;
 
     
-    int do_pppm_compute;    // flag to indicate if the standard PPPM compute should be used
-    int do_renormalize;    // flag to indicate if renormalization is applied
     int do_smooth;    // flag to indicate if smoothing is applied
     double lcg_tol;    // tolerance for local charge density convergence
     double smooth_sigma;    // smoothing parameter for charge distribution smoothing
@@ -72,7 +70,6 @@ class PPPM_MAZE : public PPPM {
     // double ***efield;    // current electric field
     double ***y;                      // MaZe constraints
 
-
     void allocate() override;
     void deallocate() override;
     void set_grid_global() override;
@@ -84,7 +81,6 @@ class PPPM_MAZE : public PPPM {
     double brick_ddot(double*** x, double*** y);
     double brick_norm_inf(double*** x); public:
     void brick_check_nan(double*** x, const char* name);
-    void print222(double*** x, const char* name);
 
     void laplace_filter(double ***src, double ***dst);
     void verlet_update();
@@ -97,8 +93,7 @@ class PPPM_MAZE : public PPPM {
     void set_smooth_kernel_gauss();
     void set_smooth_kernel_wedland();
     void write_smooth_kernel_vtk();
-    void smooth_rho_gauss();
-    void smooth_rho_wedland();
+    void smooth_rho_fft();
     void smooth_rho();
     // void phi_to_field();
     void fieldforce() override;
