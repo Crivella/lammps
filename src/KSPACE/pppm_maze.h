@@ -63,7 +63,7 @@ class PPPM_MAZE : public PPPM {
 
     // int lcg_cnt_flag;        // flag to indicate if the local charge density has been computed
     // double ***lcg_brick_in;    // local charge density on the grid
-    double ***lcg_brick_tmp;    // local charge density on the grid
+    double ***brick_tmp;    // local charge density on the grid
     double ***laplace_tmp;         // Tmp storage for laplace filter
     // double ***laplace_filtered;    // Laplace filtered charge density on the grid
 
@@ -77,13 +77,13 @@ class PPPM_MAZE : public PPPM {
     void deallocate() override;
     void set_grid_global() override;
 
-    void lcg_set(double*** x, double val);
-    void lcg_copy(double*** src, double*** dst);
-    void lcg_daxpy(double alpha, double*** x, double*** y, double*** z);
-    void lcg_dscal(double alpha, double*** x);
-    double lcg_ddot(double*** x, double*** y);
-    double lcg_norm_inf(double*** x); public:
-    void lcg_check_nan(double*** x, const char* name);
+    void brick_set(double*** x, double val);
+    void brick_copy(double*** src, double*** dst);
+    void brick_daxpy(double alpha, double*** x, double*** y, double*** z);
+    void brick_dscal(double alpha, double*** x);
+    double brick_ddot(double*** x, double*** y);
+    double brick_norm_inf(double*** x); public:
+    void brick_check_nan(double*** x, const char* name);
     void print222(double*** x, const char* name);
 
     void laplace_filter(double ***src, double ***dst);

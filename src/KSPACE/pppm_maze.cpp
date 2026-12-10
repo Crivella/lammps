@@ -48,14 +48,14 @@ using namespace LAMMPS_NS;
 
 static constexpr FFT_SCALAR ZEROF = 0.0;
 
-#define LCG_MAX_ITER 100000
+#define brick_MAX_ITER 100000
 
 PPPM_MAZE::PPPM_MAZE(LAMMPS *lmp) : PPPM(lmp), 
   gc_lcg(nullptr), gc_lcg_buf1(nullptr), gc_lcg_buf2(nullptr),
   // laplace_filtered(nullptr),
   laplace_tmp(nullptr),
-  // lcg_brick_in(nullptr),
-  lcg_brick_tmp(nullptr),
+  // brick_brick_in(nullptr),
+  brick_tmp(nullptr),
   prev_phi(nullptr), curr_phi(nullptr), y(nullptr),
   r(nullptr), p(nullptr), Ap(nullptr),
   smooth_kernel(nullptr)
@@ -209,12 +209,12 @@ void PPPM_MAZE::allocate()
     "pppm_maze:curr_phi"
   );
   // memory->create3d_offset(
-  //   lcg_brick_in, nzlo_lcg_out, nzhi_lcg_out, nylo_lcg_out, nyhi_lcg_out, nxlo_lcg_out, nxhi_lcg_out,
-  //   "pppm_maze:lcg_brick_in"
+  //   brick_brick_in, nzlo_lcg_out, nzhi_lcg_out, nylo_lcg_out, nyhi_lcg_out, nxlo_lcg_out, nxhi_lcg_out,
+  //   "pppm_maze:brick_brick_in"
   // );
   memory->create3d_offset(
-    lcg_brick_tmp, nzlo_lcg_out, nzhi_lcg_out, nylo_lcg_out, nyhi_lcg_out, nxlo_lcg_out, nxhi_lcg_out,
-    "pppm_maze:lcg_brick_tmp"
+    brick_tmp, nzlo_lcg_out, nzhi_lcg_out, nylo_lcg_out, nyhi_lcg_out, nxlo_lcg_out, nxhi_lcg_out,
+    "pppm_maze:brick_tmp"
   );
   memory->create3d_offset(
     laplace_tmp, nzlo_lcg_out, nzhi_lcg_out, nylo_lcg_out, nyhi_lcg_out, nxlo_lcg_out, nxhi_lcg_out,
@@ -225,9 +225,9 @@ void PPPM_MAZE::allocate()
     "pppm_maze:y"
   );
 
-  lcg_set(y, 0.0); // Set all elements of y to zero
-  lcg_set(prev_phi, 0.0); // Set all elements of prev_phi to zero
-  lcg_set(curr_phi, 0.0); // Set all elements of curr_phi to zero
+  brick_set(y, 0.0); // Set all elements of y to zero
+  brick_set(prev_phi, 0.0); // Set all elements of prev_phi to zero
+  brick_set(curr_phi, 0.0); // Set all elements of curr_phi to zero
 
   memory->create3d_offset(r, nzlo_lcg_out, nzhi_lcg_out, nylo_lcg_out, nyhi_lcg_out, nxlo_lcg_out, nxhi_lcg_out, "pppm_maze:r");
   memory->create3d_offset(p, nzlo_lcg_out, nzhi_lcg_out, nylo_lcg_out, nyhi_lcg_out, nxlo_lcg_out, nxhi_lcg_out, "pppm_maze:p");
@@ -281,8 +281,8 @@ void PPPM_MAZE::deallocate()
 
   memory->destroy3d_offset(prev_phi, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
   memory->destroy3d_offset(curr_phi, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
-  // memory->destroy3d_offset(lcg_brick_in, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
-  memory->destroy3d_offset(lcg_brick_tmp, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
+  // memory->destroy3d_offset(brick_brick_in, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
+  memory->destroy3d_offset(brick_tmp, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
   memory->destroy3d_offset(laplace_tmp, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
   memory->destroy3d_offset(y, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
   memory->destroy3d_offset(r, nzlo_lcg_out, nylo_lcg_out, nxlo_lcg_out);
@@ -318,7 +318,7 @@ void PPPM_MAZE::make_rho()
     // For our formula i want q(r) not rho(r), to avoid having the 1/h^2 factor in the laplace operator
     // Renormalize done in verlet_poisson
     // if (do_renormalize) {
-    //   lcg_dscal(1.0 / delvolinv, density_brick); // Scale density by inverse of cell volume
+    //   brick_dscal(1.0 / delvolinv, density_brick); // Scale density by inverse of cell volume
     // }
 
     // all procs communicate density values from their ghost cells
@@ -373,7 +373,7 @@ void PPPM_MAZE::set_smooth_kernel_gauss()
 
   MPI_Allreduce(MPI_IN_PLACE, &norm, 1, MPI_DOUBLE, MPI_SUM, world);
   std::cout << "PPPM_MAZE: Normalizing smooth kernel with total sum = " << norm << std::endl;
-  lcg_dscal(scaleinv / norm, density_brick); // Normalize the smooth kernel
+  brick_dscal(scaleinv / norm, density_brick); // Normalize the smooth kernel
 
   brick2fft();
 
@@ -519,7 +519,7 @@ void PPPM_MAZE::set_smooth_kernel_wedland()
 
   MPI_Allreduce(MPI_IN_PLACE, &norm, 1, MPI_DOUBLE, MPI_SUM, world);
   std::cout << "PPPM_MAZE: Normalizing smooth kernel with total sum = " << norm << std::endl;
-  lcg_dscal(scaleinv / norm, density_brick); // Normalize the smooth kernel
+  brick_dscal(scaleinv / norm, density_brick); // Normalize the smooth kernel
 
   brick2fft();
 
@@ -559,7 +559,7 @@ void PPPM_MAZE::smooth_rho() {
   }
 }
 
-void PPPM_MAZE::lcg_set(double ***x, double val) {
+void PPPM_MAZE::brick_set(double ***x, double val) {
   for (int k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
     for (int j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
       for (int i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
@@ -569,7 +569,7 @@ void PPPM_MAZE::lcg_set(double ***x, double val) {
   }
 }
 
-void PPPM_MAZE::lcg_copy(double*** src, double*** dst) {
+void PPPM_MAZE::brick_copy(double*** src, double*** dst) {
   // std::cout << "PPPM_MAZE: Copying data from src " << src << " to dst " << dst << std::endl << std::flush;
   for (int k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
     for (int j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
@@ -580,7 +580,7 @@ void PPPM_MAZE::lcg_copy(double*** src, double*** dst) {
   }
 }
 
-void PPPM_MAZE::lcg_check_nan(double ***x, const char *array_name)
+void PPPM_MAZE::brick_check_nan(double ***x, const char *array_name)
 {
   for (int k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
     for (int j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
@@ -594,7 +594,7 @@ void PPPM_MAZE::lcg_check_nan(double ***x, const char *array_name)
 }
 
 /* z = alpha * x + y */
-void PPPM_MAZE::lcg_daxpy(double alpha, double*** x, double*** y, double*** z)
+void PPPM_MAZE::brick_daxpy(double alpha, double*** x, double*** y, double*** z)
 {
   for (int k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
     for (int j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
@@ -606,7 +606,7 @@ void PPPM_MAZE::lcg_daxpy(double alpha, double*** x, double*** y, double*** z)
 }
 
 /* z = alpha * x */
-void PPPM_MAZE::lcg_dscal(double alpha, double*** x)
+void PPPM_MAZE::brick_dscal(double alpha, double*** x)
 {
   for (int k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
     for (int j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
@@ -618,7 +618,7 @@ void PPPM_MAZE::lcg_dscal(double alpha, double*** x)
 }
 
 /** z = <x, y> */
-double PPPM_MAZE::lcg_ddot(double*** x, double*** y)
+double PPPM_MAZE::brick_ddot(double*** x, double*** y)
 {
   double sum = 0.0;
   for (int k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
@@ -636,7 +636,7 @@ double PPPM_MAZE::lcg_ddot(double*** x, double*** y)
 }
 
 /** z = ||x||_inf */
-double PPPM_MAZE::lcg_norm_inf(double*** x)
+double PPPM_MAZE::brick_norm_inf(double*** x)
 {
   double max = 0.0;
   for (int k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
@@ -677,7 +677,7 @@ void PPPM_MAZE::laplace_filter(double ***src, double ***dst) {
 
   // Copy src to laplace_tmp as the array that allows for ghost cell communication
   if ( src != laplace_tmp ) {
-    lcg_copy(src, laplace_tmp);
+    brick_copy(src, laplace_tmp);
   }
   gc_lcg->forward_comm(Grid3d::KSPACE,this,FORWARD_LAPLACE,1,sizeof(double),
                      gc_lcg_buf1,gc_lcg_buf2,MPI_DOUBLE);
@@ -711,7 +711,7 @@ void PPPM_MAZE::laplace_filter(double ***src, double ***dst) {
   //       }
   //     }
   //   }
-  //   lcg_copy(dst, laplace_tmp);
+  //   brick_copy(dst, laplace_tmp);
   //   gc_lcg->forward_comm(Grid3d::KSPACE,this,FORWARD_LAPLACE,1,sizeof(double),
   //                     gc_lcg_buf1,gc_lcg_buf2,MPI_DOUBLE);
   //   print222(laplace_tmp, ("laplace_tmp after iteration " + std::to_string(iter+1)).c_str());
@@ -745,7 +745,7 @@ void PPPM_MAZE::laplace_filter(double ***src, double ***dst) {
       }
     }
   }
-  // lcg_dscal(delxinv * delxinv, dst); // Scale by 1/h^2 for the Laplace operator
+  // brick_dscal(delxinv * delxinv, dst); // Scale by 1/h^2 for the Laplace operator
   // std::cout << "PPPM_MAZE: Laplace filter applied." << std::endl;
 }
 
@@ -771,33 +771,33 @@ int PPPM_MAZE::conj_grad(double ***b, double ***x0, double ***x, double tol) {
   long int n = nx_pppm;
   long int n2 = n * n;
   // long int size = nx_pppm * ny_pppm * nz_pppm; // Total number of grid points
-  long int max_iter = std::min(n2, static_cast<long int>(LCG_MAX_ITER));
+  long int max_iter = std::min(n2, static_cast<long int>(brick_MAX_ITER));
   int iter = 0, res = -1;
   double alpha, beta, r_dot_v, rn_dot_rn, rn_dot_vn;
 
   // Allow for inplace computation by having b == x
   laplace_filter(x0, r);  // r = A . x
   // r = A . x - b
-  lcg_daxpy(-1.0, b, r, r);  // r = A . x - b
+  brick_daxpy(-1.0, b, r, r);  // r = A . x - b
 
   // std::cout << "PPPM_MAZE: LCG y, x, x0 " << y << ", " << x << ", " << x0 << std::endl << std::flush; 
-  // std::cout << "PPPM_MAZE: LCG r2_norm before = " << lcg_ddot(r, r) << std::endl << std::flush;
+  // std::cout << "PPPM_MAZE: LCG r2_norm before = " << brick_ddot(r, r) << std::endl << std::flush;
   
   if (x != x0) {
     std::cout << "PPPM_MAZE: Copying initial guess x0 to x" << std::endl << std::flush;
-    lcg_copy(x0, x);
+    brick_copy(x0, x);
   }
 
-  // lcg_check_nan(r, "r after initial residual computation");
+  // brick_check_nan(r, "r after initial residual computation");
   
   // p = -v = -(P^-1 . r) = - ( -r / 6.0 ) = r / 6.0
-  lcg_copy(r, p);  // p = r
-  lcg_dscal(1.0 / 6.0, p);  // p = r / 6.0
+  brick_copy(r, p);  // p = r
+  brick_dscal(1.0 / 6.0, p);  // p = r / 6.0
   
   // Since v = P^-1 . r = -r / 6.0 we do not need to ever compute v
   // We can also remove 2 dot products per iteration by computing
   //   r_dot_v and rn_dot_vn directly from the previous values
-  r_dot_v = - lcg_ddot(r, p);  // <r, v>
+  r_dot_v = - brick_ddot(r, p);  // <r, v>
 
   // std::cout << "PPPM_MAZE: LCG r_dot_v = " << r_dot_v << std::endl << std::flush;
 
@@ -809,19 +809,19 @@ int PPPM_MAZE::conj_grad(double ***b, double ***x0, double ***x, double tol) {
     laplace_filter(p, Ap);  // Ap = A . p
     
     // std::cout << "CHECK 5 2 " << std::endl << std::flush;
-    double p_dot_Ap = lcg_ddot(p, Ap);  // <p | A | p>
+    double p_dot_Ap = brick_ddot(p, Ap);  // <p | A | p>
     alpha = r_dot_v / p_dot_Ap;  // alpha = <r, v> / <p | A | p>
-    // alpha = r_dot_v / lcg_ddot(p, Ap);  // alpha = <r, v> / <p | A | p>
+    // alpha = r_dot_v / brick_ddot(p, Ap);  // alpha = <r, v> / <p | A | p>
     
-    lcg_daxpy(alpha, p, x, x);  // x_new = x + alpha * p
-    lcg_daxpy(alpha, Ap, r, r);  // r_new = r + alpha * Ap
+    brick_daxpy(alpha, p, x, x);  // x_new = x + alpha * p
+    brick_daxpy(alpha, Ap, r, r);  // r_new = r + alpha * Ap
     
-    rn_dot_rn = lcg_ddot(r, r);
+    rn_dot_rn = brick_ddot(r, r);
     if (rn_dot_rn < min_r2) {
       min_r2 = rn_dot_rn;
     }
-    if (lcg_norm_inf(r) < min_rinf) {
-      min_rinf = lcg_norm_inf(r);
+    if (brick_norm_inf(r) < min_rinf) {
+      min_rinf = brick_norm_inf(r);
     }
     // std::cout << "PPPM_MAZE: LCG r2_norm[" << iter << "] = " << rn_dot_rn 
     //   << ", p_dot_Ap = " << p_dot_Ap
@@ -829,7 +829,7 @@ int PPPM_MAZE::conj_grad(double ***b, double ***x0, double ***x, double tol) {
     //   << ", r_dot_v = " << r_dot_v
     //   << ", beta = " << beta
     //   << std::endl << std::flush;
-    if (lcg_norm_inf(r) <= tol) {
+    if (brick_norm_inf(r) <= tol) {
       res = iter;
       break;
     }
@@ -838,10 +838,10 @@ int PPPM_MAZE::conj_grad(double ***b, double ***x0, double ***x, double tol) {
     beta = rn_dot_vn / r_dot_v;  // beta = <r_new, v_new> / <r, v>
     r_dot_v = rn_dot_vn;
 
-    lcg_dscal(beta, p);  // p_new = beta * p
-    lcg_daxpy(1.0 / 6.0, r, p, p);  // p = p - v = p + r / 6.0
+    brick_dscal(beta, p);  // p_new = beta * p
+    brick_daxpy(1.0 / 6.0, r, p, p);  // p = p - v = p + r / 6.0
 
-    // lcg_check_nan(x, ("x after iteration " + std::to_string(iter)).c_str());
+    // brick_check_nan(x, ("x after iteration " + std::to_string(iter)).c_str());
 
     iter++;
   }
@@ -868,15 +868,15 @@ int PPPM_MAZE::verlet_poisson()
     error->all(FLERR, "PPPM_MAZE: Non-uniform grid spacing is not supported in verlet_poisson");
   }
 
-  // lcg_set(lcg_brick_tmp, 1.0); // Initialize temporary brick to zero
+  // brick_set(brick_tmp, 1.0); // Initialize temporary brick to zero
 
-  // double test_norm = lcg_ddot(curr_phi, curr_phi) / ngrid;
+  // double test_norm = brick_ddot(curr_phi, curr_phi) / ngrid;
   // std::cout << "PPPM_MAZE: Norm of updated electric potential = " << test_norm 
   //   << std::endl
   //   << "  Potential at 0 0 0 = " << curr_phi[0][0][0]
   //   // << std::endl
   //   // << "  Density at   0 0 0 = " << density_brick[0][0][0]
-  //   // << " q_tot: " << lcg_ddot(density_brick, lcg_brick_tmp) / delvolinv
+  //   // << " q_tot: " << brick_ddot(density_brick, brick_tmp) / delvolinv
   //   << std::endl;
 
   // std::cout << "PPPM_MAZE: Performing Verlet update on electric field..." << std::endl;
@@ -884,16 +884,16 @@ int PPPM_MAZE::verlet_poisson()
   
   // std::cout << "PPPM_MAZE: Applying Laplace filter to current electric field..." << std::endl;
   // Apply Laplace filter to current electric field
-  // lcg_copy(curr_phi, lcg_brick_in);
-  laplace_filter(curr_phi, lcg_brick_tmp);
+  // brick_copy(curr_phi, brick_brick_in);
+  laplace_filter(curr_phi, brick_tmp);
   // std::cout << "PPPM_MAZE: Laplace filter applied to current electric field." << std::endl;
   // std::cout << "PPPM_MAZE: 4 * M_PI * delxinv = " << 4 * M_PI * delxinv << std::endl;
   // std::cout << "PPPM_MAZE: delxinv = " << delxinv << std::endl;
-  // lcg_daxpy(4 * M_PI * delxinv, density_brick, lcg_brick_tmp, lcg_brick_tmp);
-  lcg_daxpy(4 * M_PI * h * h, density_brick, lcg_brick_tmp, lcg_brick_tmp);
-  // lcg_dscal(h*h, lcg_brick_tmp); // Scale by h^2 for the Laplace operator
+  // brick_daxpy(4 * M_PI * delxinv, density_brick, brick_tmp, brick_tmp);
+  brick_daxpy(4 * M_PI * h * h, density_brick, brick_tmp, brick_tmp);
+  // brick_dscal(h*h, brick_tmp); // Scale by h^2 for the Laplace operator
 
-  // lcg_check_nan(lcg_brick_tmp, "lcg_brick_tmp");
+  // brick_check_nan(brick_tmp, "brick_tmp");
 
   // check that no 
 
@@ -905,17 +905,17 @@ int PPPM_MAZE::verlet_poisson()
   // for (k = nzlo_lcg_in; k <= nzhi_lcg_in; ++k) {
   //   for (j = nylo_lcg_in; j <= nyhi_lcg_in; ++j) {
   //     for (i = nxlo_lcg_in; i <= nxhi_lcg_in; ++i) {
-  //       lcg_brick_tmp[k][j][i] += 4.0 * M_PI * density_brick[k][j][i] * delxinv;
+  //       brick_tmp[k][j][i] += 4.0 * M_PI * density_brick[k][j][i] * delxinv;
   //     }
   //   }
   // }
 
   // std::cout << "PPPM_MAZE: Solving Poisson equation using conjugate gradient method..." << std::endl;
-  // lcg_check_nan(lcg_brick_tmp, "lcg_brick_tmp before");
-  // lcg_check_nan(y, "y before");
-  iter_conv = conj_grad(lcg_brick_tmp, y, y, lcg_tol);
+  // brick_check_nan(brick_tmp, "brick_tmp before");
+  // brick_check_nan(y, "y before");
+  iter_conv = conj_grad(brick_tmp, y, y, lcg_tol);
   // std::cout << "PPPM_MAZE: Conjugate gradient converged in " << iter_conv << " iterations." << std::endl;
-  // lcg_check_nan(y, "y after");
+  // brick_check_nan(y, "y after");
 
   if (iter_conv < 0) {
     error->all(FLERR, "PPPM_MAZE: Conjugate gradient did not converge");
@@ -930,8 +930,8 @@ int PPPM_MAZE::verlet_poisson()
   //     }
   //   }
   // }
-  // lcg_check_nan(curr_phi, "curr_phi");
-  lcg_daxpy(-1.0, y, curr_phi, curr_phi); // curr_phi = curr_phi - y
+  // brick_check_nan(curr_phi, "curr_phi");
+  brick_daxpy(-1.0, y, curr_phi, curr_phi); // curr_phi = curr_phi - y
 
   return iter_conv; // Return number of iterations for convergence
 }
