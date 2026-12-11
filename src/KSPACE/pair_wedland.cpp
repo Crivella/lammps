@@ -89,7 +89,7 @@ void PairLJCutWedland::compute(int eflag, int vflag)
   int *ilist,*jlist,*numneigh,**firstneigh;
   double rsq;
 
-  double sigma = cut_lj_global; // Use half of the global cutoff as the smoothing width
+  double sigma = cut_coul; // Use half of the global cutoff as the smoothing width
   double sigma_inv = 1.0 / sigma;
   double sigma3_inv = sigma_inv * sigma_inv * sigma_inv;
   double energy_bracket, force_bracket;
@@ -127,7 +127,8 @@ void PairLJCutWedland::compute(int eflag, int vflag)
     for (jj = 0; jj < jnum; jj++) {
       j = jlist[jj];
       // factor_lj = special_lj[sbmask(j)];
-      // factor_coul = special_coul[sbmask(j)];
+      // Global coulomb and use factor_coul to remove the p-p interactions to avoid double counting
+      factor_coul = special_coul[sbmask(j)];
       j &= NEIGHMASK;
 
       delx = xtmp - x[j][0];
@@ -137,13 +138,13 @@ void PairLJCutWedland::compute(int eflag, int vflag)
       jtype = type[j];
 
       if (rsq < cutsq[itype][jtype]) {
-        r2inv = 1.0/rsq;
         r = sqrt(rsq);
         r3inv = 1 / (rsq * r);
 
         t = r * sigma_inv;  // Normalize distance by sigma
 
         prefactor = qtmp * q[j] * qqrd2e;
+
 
         // Horner evaluation: 3 - 7t^2 + 21t^4 - 28t^5 + 15t^6 - 3t^7
         // energy_bracket = -3.0;
@@ -163,7 +164,9 @@ void PairLJCutWedland::compute(int eflag, int vflag)
         force_bracket = force_bracket * t;
         force_bracket = force_bracket * t + 2.0;
 
-        fpair = prefactor * (r3inv - 7.0 * sigma3_inv * force_bracket);
+        forcecoul = prefactor * (factor_coul * r3inv - 7.0 * sigma3_inv * force_bracket);
+
+        fpair = forcecoul;
 
         f[i][0] += delx * fpair;
         f[i][1] += dely * fpair;
