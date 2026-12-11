@@ -152,7 +152,6 @@ void PairLJCutWedland::compute(int eflag, int vflag)
 
           prefactor = qtmp * q[j] * qqrd2e;
 
-
           // Horner evaluation: 3 - 7t^2 + 21t^4 - 28t^5 + 15t^6 - 3t^7
           // energy_bracket = -3.0;
           // energy_bracket = energy_bracket * t + 15.0;
@@ -333,6 +332,7 @@ double PairLJCutWedland::init_one(int i, int j)
     cut_lj[i][j] = mix_distance(cut_lj[i][i],cut_lj[j][j]);
   }
 
+  double cut = MAX(cut_lj[i][j],cut_coul);
   cut_ljsq[i][j] = cut_lj[i][j] * cut_lj[i][j];
 
   lj1[i][j] = 48.0 * epsilon[i][j] * pow(sigma[i][j],12.0);
@@ -352,7 +352,7 @@ double PairLJCutWedland::init_one(int i, int j)
   lj4[j][i] = lj4[i][j];
   offset[j][i] = offset[i][j];
 
-  return cut_lj[i][j];
+  return cut;
 }
 
 /* ---------------------------------------------------------------------- */
