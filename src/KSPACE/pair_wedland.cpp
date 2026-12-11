@@ -68,17 +68,18 @@ PairLJCutWedland::~PairLJCutWedland()
 
     memory->destroy(cut_lj);
     memory->destroy(cut_ljsq);
-    // memory->destroy(epsilon);
-    // memory->destroy(sigma);
-    // memory->destroy(lj1);
-    // memory->destroy(lj2);
-    // memory->destroy(lj3);
-    // memory->destroy(lj4);
-    // memory->destroy(offset);
+    memory->destroy(epsilon);
+    memory->destroy(sigma);
+    memory->destroy(lj1);
+    memory->destroy(lj2);
+    memory->destroy(lj3);
+    memory->destroy(lj4);
+    memory->destroy(offset);
   }
   // if (ftable) free_tables();
 }
 
+/* ---------------------------------------------------------------------- */
 void PairLJCutWedland::compute(int eflag, int vflag)
 {
   int i,ii,j,jj,inum,jnum,itype,jtype,itable;
@@ -126,7 +127,7 @@ void PairLJCutWedland::compute(int eflag, int vflag)
 
     for (jj = 0; jj < jnum; jj++) {
       j = jlist[jj];
-      // factor_lj = special_lj[sbmask(j)];
+      factor_lj = special_lj[sbmask(j)];
       // Global coulomb and use factor_coul to remove the p-p interactions to avoid double counting
       factor_coul = special_coul[sbmask(j)];
       j &= NEIGHMASK;
@@ -138,8 +139,9 @@ void PairLJCutWedland::compute(int eflag, int vflag)
       jtype = type[j];
 
       if (rsq < cutsq[itype][jtype]) {
+        r2inv = 1.0 / rsq;
         r = sqrt(rsq);
-        r3inv = 1 / (rsq * r);
+        r3inv = r2inv / r;
 
         t = r * sigma_inv;  // Normalize distance by sigma
 
@@ -166,7 +168,12 @@ void PairLJCutWedland::compute(int eflag, int vflag)
 
         forcecoul = prefactor * (factor_coul * r3inv - 7.0 * sigma3_inv * force_bracket);
 
-        fpair = forcecoul;
+        if (rsq < cut_ljsq[itype][jtype]) {
+          r6inv = r2inv*r2inv*r2inv;
+          forcelj = r6inv * (lj1[itype][jtype]*r6inv - lj2[itype][jtype]);
+        } else forcelj = 0.0;
+
+        fpair = forcecoul + factor_lj*forcelj *r2inv;
 
         f[i][0] += delx * fpair;
         f[i][1] += dely * fpair;
@@ -199,13 +206,13 @@ void PairLJCutWedland::allocate()
 
   memory->create(cut_lj,n+1,n+1,"pair:cut_lj");
   memory->create(cut_ljsq,n+1,n+1,"pair:cut_ljsq");
-//   memory->create(epsilon,n+1,n+1,"pair:epsilon");
-//   memory->create(sigma,n+1,n+1,"pair:sigma");
-//   memory->create(lj1,n+1,n+1,"pair:lj1");
-//   memory->create(lj2,n+1,n+1,"pair:lj2");
-//   memory->create(lj3,n+1,n+1,"pair:lj3");
-//   memory->create(lj4,n+1,n+1,"pair:lj4");
-//   memory->create(offset,n+1,n+1,"pair:offset");
+  memory->create(epsilon,n+1,n+1,"pair:epsilon");
+  memory->create(sigma,n+1,n+1,"pair:sigma");
+  memory->create(lj1,n+1,n+1,"pair:lj1");
+  memory->create(lj2,n+1,n+1,"pair:lj2");
+  memory->create(lj3,n+1,n+1,"pair:lj3");
+  memory->create(lj4,n+1,n+1,"pair:lj4");
+  memory->create(offset,n+1,n+1,"pair:offset");
 }
 
 /* ----------------------------------------------------------------------
@@ -244,17 +251,17 @@ void PairLJCutWedland::coeff(int narg, char **arg)
   utils::bounds(FLERR,arg[0],1,atom->ntypes,ilo,ihi,error);
   utils::bounds(FLERR,arg[1],1,atom->ntypes,jlo,jhi,error);
 
-  // double epsilon_one = utils::numeric(FLERR,arg[2],false,lmp);
-  // double sigma_one = utils::numeric(FLERR,arg[3],false,lmp);
+  double epsilon_one = utils::numeric(FLERR,arg[2],false,lmp);
+  double sigma_one = utils::numeric(FLERR,arg[3],false,lmp);
 
   double cut_lj_one = cut_lj_global;
-  // if (narg == 5) cut_lj_one = utils::numeric(FLERR,arg[4],false,lmp);
+  if (narg == 5) cut_lj_one = utils::numeric(FLERR,arg[4],false,lmp);
 
   int count = 0;
   for (int i = ilo; i <= ihi; i++) {
     for (int j = MAX(jlo,i); j <= jhi; j++) {
-      // epsilon[i][j] = epsilon_one;
-      // sigma[i][j] = sigma_one;
+      epsilon[i][j] = epsilon_one;
+      sigma[i][j] = sigma_one;
       cut_lj[i][j] = cut_lj_one;
       setflag[i][j] = 1;
       count++;
@@ -263,6 +270,7 @@ void PairLJCutWedland::coeff(int narg, char **arg)
 
   if (count == 0) error->all(FLERR,"Incorrect args for pair coefficients" + utils::errorurl(21));
 }
+
 /* ----------------------------------------------------------------------
    init specific to this pair style
 ------------------------------------------------------------------------- */
@@ -311,14 +319,30 @@ void PairLJCutWedland::init_style()
 double PairLJCutWedland::init_one(int i, int j)
 {
   if (setflag[i][j] == 0) {
-    // epsilon[i][j] = mix_energy(epsilon[i][i],epsilon[j][j],
-    //                            sigma[i][i],sigma[j][j]);
-    // sigma[i][j] = mix_distance(sigma[i][i],sigma[j][j]);
+    epsilon[i][j] = mix_energy(epsilon[i][i],epsilon[j][j],
+                               sigma[i][i],sigma[j][j]);
+    sigma[i][j] = mix_distance(sigma[i][i],sigma[j][j]);
     cut_lj[i][j] = mix_distance(cut_lj[i][i],cut_lj[j][j]);
   }
 
   cut_ljsq[i][j] = cut_lj[i][j] * cut_lj[i][j];
+
+  lj1[i][j] = 48.0 * epsilon[i][j] * pow(sigma[i][j],12.0);
+  lj2[i][j] = 24.0 * epsilon[i][j] * pow(sigma[i][j],6.0);
+  lj3[i][j] = 4.0 * epsilon[i][j] * pow(sigma[i][j],12.0);
+  lj4[i][j] = 4.0 * epsilon[i][j] * pow(sigma[i][j],6.0);
+
+  if (offset_flag && (cut_lj[i][j] > 0.0)) {
+    double ratio = sigma[i][j] / cut_lj[i][j];
+    offset[i][j] = 4.0 * epsilon[i][j] * (pow(ratio,12.0) - pow(ratio,6.0));
+  } else offset[i][j] = 0.0;
+
   cut_ljsq[j][i] = cut_ljsq[i][j];
+  lj1[j][i] = lj1[i][j];
+  lj2[j][i] = lj2[i][j];
+  lj3[j][i] = lj3[i][j];
+  lj4[j][i] = lj4[i][j];
+  offset[j][i] = offset[i][j];
 
   return cut_lj[i][j];
 }

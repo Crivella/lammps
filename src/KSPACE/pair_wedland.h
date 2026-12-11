@@ -52,8 +52,8 @@ class PairLJCutWedland : public Pair {
   double cut_lj_global;
   double **cut_lj, **cut_ljsq;
   double cut_coul, cut_coulsq;
-//   double **epsilon, **sigma;
-//   double **lj1, **lj2, **lj3, **lj4, **offset;
+  double **epsilon, **sigma;
+  double **lj1, **lj2, **lj3, **lj4, **offset;
 //   double *cut_respa;
 //   double qdist;    // TIP4P distance from O site to negative charge
   double g_ewald;
