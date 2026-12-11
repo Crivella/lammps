@@ -45,6 +45,8 @@ class PPPM_MAZE : public PPPM {
     // void pack_reverse_grid(int, void *, int, int *) override;
     // void unpack_reverse_grid(int, void *, int, int *) override;
 
+    double sigma;
+
   private:
     int n_lcg;    // number of local charge density grid points
     class Grid3d *gc_lcg;

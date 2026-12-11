@@ -20,6 +20,7 @@
 ------------------------------------------------------------------------- */
 
 #include "pppm_maze.h"
+#include "pair_wedland.h"
 
 #include "angle.h"
 #include "atom.h"
@@ -86,6 +87,12 @@ void PPPM_MAZE::init()
   // call base class init
   PPPM::init();
 
+  if (std::strcmp(smooth_type, "wedland") == 0 && dynamic_cast<PairLJCutWedland*>(force->pair) == nullptr) {
+    // std::cout << "PPPM_MAZE: Pair style is LJ/Cut/wedland" << std::endl;
+    error->all(FLERR, "PPPM_MAZE: Pair style must be lj/cut/wedland when using smooth_type=wedland");
+  // } else {
+  //   std::cout << "PPPM_MAZE: Pair style is not LJ/Cut/wedland" << std::endl;
+  }
 }
 
 void PPPM_MAZE::settings(int narg, char **arg)
@@ -240,7 +247,8 @@ void PPPM_MAZE::allocate()
             << ", smooth_sigma: " << smooth_sigma << std::endl
             << ", do_smooth: " << do_smooth << std::endl
             << ", n_lcg: " << n_lcg << std::endl
-            << ", smooth_type: " << smooth_type
+            << ", smooth_type: " << smooth_type << std::endl
+            << ", pair_style: " << typeid(force->pair).name()
             << std::endl;
 
   std::cout << "nxlo_in = " << nxlo_in << ", nxhi_in = " << nxhi_in << std::endl;
@@ -327,12 +335,12 @@ void PPPM_MAZE::set_smooth_kernel_gauss()
   memset(&(density_brick[nzlo_out][nylo_out][nxlo_out]),0,
          ngrid*sizeof(FFT_SCALAR));
 
-  double sigma, alpha;
+  double sigma_grid, alpha;
   sigma = 1 / (g_ewald * std::sqrt(2.0));  // Compute sigma based on the g_ewal calculated by PPPM
-  sigma = sigma * delxinv;  // Bring sigma into grid units
-  alpha = 1.0 / (2.0 * sigma * sigma); // smoothing parameter for Gaussian kernel
+  sigma_grid = sigma * delxinv;  // Bring sigma into grid units
+  alpha = 1.0 / (2.0 * sigma_grid * sigma_grid); // smoothing parameter for Gaussian kernel
 
-  std::cout << "PPPM_MAZE: Setting smooth kernel with sigma = " << sigma / delxinv << ", alpha = " << alpha << std::endl;
+  std::cout << "PPPM_MAZE: Setting smooth kernel with sigma = " << sigma << ", alpha = " << alpha << std::endl;
 
   // Set a gaussian smooth kernel for P3M smoothing
   double norm = 0.0;
@@ -406,10 +414,11 @@ void PPPM_MAZE::set_smooth_kernel_wedland()
   memset(&(density_brick[nzlo_out][nylo_out][nxlo_out]),0,
          ngrid*sizeof(FFT_SCALAR));
 
-  double sigma = smooth_sigma * delxinv; // smoothing width in real space, can be adjusted
+  sigma = cutoff;  // Use the cutoff distance as the smoothing width
+  double sigma_grid = sigma * delxinv; // smoothing width in real space, can be adjusted
   double r, t;
 
-  std::cout << "PPPM_MAZE: Setting smooth kernel wedland = " << sigma << ", alpha = " << alpha << std::endl;
+  std::cout << "PPPM_MAZE: Setting smooth kernel wedland = " << sigma_grid << ", alpha = " << alpha << std::endl;
 
   // Set a Wendland C2 smooth kernel for P3M smoothing
   double norm = 0.0;
@@ -424,10 +433,10 @@ void PPPM_MAZE::set_smooth_kernel_wedland()
         int ii = wrap(i, nx_pppm);
         double di = ii;
         double dr2 = di * di + dj * dj + dk * dk;
-        r = std::sqrt(dr2);
-        if (r <= sigma) {
-          t = r / sigma;
-          app = std::pow(1.0 - t, 4) * (4.0*t + 1.0);  // Wendland C2 kernel
+        r = sqrt(dr2);
+        if (r <= sigma_grid) {
+          t = r / sigma_grid;
+          app = pow(1.0 - t, 4) * (4.0 * t + 1.0);  // Wendland C2 kernel
         } else {
           app = 0.0;
         }
@@ -555,7 +564,6 @@ void PPPM_MAZE::smooth_rho_fft()
   std::cout << "PPPM_MAZE: make_rho complete." << std::endl;
 }
 
-
 void PPPM_MAZE::smooth_rho() {
   if (do_smooth) {
     smooth_rho_fft();
@@ -662,11 +670,9 @@ double PPPM_MAZE::brick_ddot(double*** x, double*** y)
       }
     }
   }
+  MPI_Allreduce(MPI_IN_PLACE, &sum, 1, MPI_DOUBLE, MPI_SUM, world);
 
-  double global_sum = 0.0;
-  MPI_Allreduce(&sum, &global_sum, 1, MPI_DOUBLE, MPI_SUM, world);
-
-  return global_sum;
+  return sum;
 }
 
 /* z = ||x||_inf */
@@ -682,12 +688,9 @@ double PPPM_MAZE::brick_norm_inf(double*** x)
       }
     }
   }
+  MPI_Allreduce(MPI_IN_PLACE, &max, 1, MPI_DOUBLE, MPI_MAX, world);
 
-  double global_max = 0.0;
-  MPI_Allreduce(&max, &global_max, 1, MPI_DOUBLE, MPI_MAX, world);
-  // MPI_Allreduce(&max, &max, 1, MPI_DOUBLE, MPI_MAX, world);
-
-  return global_max;
+  return max;
 }
 
 /* 
