@@ -138,41 +138,49 @@ void PairLJCutWedland::compute(int eflag, int vflag)
       rsq = delx*delx + dely*dely + delz*delz;
       jtype = type[j];
 
+      forcecoul = forcelj = 0.0;
+
       if (rsq < cutsq[itype][jtype]) {
         r2inv = 1.0 / rsq;
         r = sqrt(rsq);
         r3inv = r2inv / r;
 
-        t = r * sigma_inv;  // Normalize distance by sigma
+        // Coulombic interactions with Wedland smoothing
+        if (rsq < cut_coulsq) {
 
-        prefactor = qtmp * q[j] * qqrd2e;
+          t = r * sigma_inv;  // Normalize distance by sigma
+
+          prefactor = qtmp * q[j] * qqrd2e;
 
 
-        // Horner evaluation: 3 - 7t^2 + 21t^4 - 28t^5 + 15t^6 - 3t^7
-        // energy_bracket = -3.0;
-        // energy_bracket = energy_bracket * t + 15.0;
-        // energy_bracket = energy_bracket * t - 28.0;
-        // energy_bracket = energy_bracket * t + 21.0;
-        // energy_bracket = energy_bracket * t;
-        // energy_bracket = energy_bracket * t - 7.0;
-        // energy_bracket = energy_bracket * t;
-        // energy_bracket = energy_bracket * t + 3.0;
+          // Horner evaluation: 3 - 7t^2 + 21t^4 - 28t^5 + 15t^6 - 3t^7
+          // energy_bracket = -3.0;
+          // energy_bracket = energy_bracket * t + 15.0;
+          // energy_bracket = energy_bracket * t - 28.0;
+          // energy_bracket = energy_bracket * t + 21.0;
+          // energy_bracket = energy_bracket * t;
+          // energy_bracket = energy_bracket * t - 7.0;
+          // energy_bracket = energy_bracket * t;
+          // energy_bracket = energy_bracket * t + 3.0;
 
-        // Horner evaluation: 2 - 12t^2 + 20t^3 - (90/7)t^4 + 3t^5
-        force_bracket = 3.0;
-        force_bracket = force_bracket * t - (90.0 / 7.0);
-        force_bracket = force_bracket * t + 20.0;
-        force_bracket = force_bracket * t - 12.0;
-        force_bracket = force_bracket * t;
-        force_bracket = force_bracket * t + 2.0;
+          // Horner evaluation: 2 - 12t^2 + 20t^3 - (90/7)t^4 + 3t^5
+          force_bracket = 3.0;
+          force_bracket = force_bracket * t - (90.0 / 7.0);
+          force_bracket = force_bracket * t + 20.0;
+          force_bracket = force_bracket * t - 12.0;
+          force_bracket = force_bracket * t;
+          force_bracket = force_bracket * t + 2.0;
 
-        forcecoul = prefactor * (factor_coul * r3inv - 7.0 * sigma3_inv * force_bracket);
+          forcecoul = prefactor * (factor_coul * r3inv - 7.0 * sigma3_inv * force_bracket);
+          
+        }
 
+        // Lennard-Jones interactions
         if (rsq < cut_ljsq[itype][jtype]) {
-          r6inv = r2inv*r2inv*r2inv;
+          r6inv = r3inv*r3inv;
           forcelj = r6inv * (lj1[itype][jtype]*r6inv - lj2[itype][jtype]);
         } else forcelj = 0.0;
-
+      
         fpair = forcecoul + factor_lj*forcelj *r2inv;
 
         f[i][0] += delx * fpair;
